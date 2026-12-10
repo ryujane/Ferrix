@@ -1,8 +1,8 @@
 {
   "name": "Ferrix",
   "id": "com.ryujane.ferrix",
-  "version": "0.1.4",
-  "build": 4,
+  "version": "0.1.5",
+  "build": 5,
   "rust": ".",
   "appearance": "dark",
   "theme": "theme.json",
