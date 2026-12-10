@@ -54,4 +54,4 @@ nsh package --target macos   # 打包桌面应用，也支持 linux 和 windows
 
 侧栏的「帮助」页显示应用信息。NSH 的 `appInfo()` 从 `nsh.json` 和打包时的覆盖参数获取版本和构建信息。内置版本亮点定义在 `src/pages/help/help-content.ts`，中英文文案放在 `locales/`。项目和反馈链接在系统浏览器中打开。
 
-发布前先在 `CHANGES.md` 写好更新说明，再创建版本标签。发布流程会用同一份内容生成应用内更新说明和 GitHub Release 正文。 [CHANGES.md](CHANGES.md)
+创建发布标签前，先在 `docs/release/{version}/changes.md` 写好更新说明。目录名使用 `nsh.json` 中的版本号，省略标签的 `v` 前缀。例如，标签 `v0.1.4` 对应 [`docs/release/0.1.4/changes.md`](docs/release/0.1.4/changes.md)。发布流程会用同一份文件生成应用内更新说明和 GitHub Release 正文。

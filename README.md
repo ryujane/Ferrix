@@ -62,5 +62,8 @@ version and build follow `nsh.json` and package-time overrides. Project URLs and
 the included build notes live in `src/pages/help/help-content.ts`, with English and Chinese
 copy in `locales/`. Project and feedback links open in the system browser.
 
-Update [`CHANGES.md`](CHANGES.md) before tagging a release. The release workflow
-uses it for both the in-app update notes and the GitHub Release description.
+Before tagging a release, write its notes in `docs/release/{version}/changes.md`.
+Use the version from `nsh.json` without the `v` prefix. For example, the `v0.1.4`
+tag uses [`docs/release/0.1.4/changes.md`](docs/release/0.1.4/changes.md).
+The release workflow uses the same file for in-app update notes and the GitHub
+Release description.
