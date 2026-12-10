@@ -1,0 +1,2 @@
+- Ferrix now runs on NSH 0.9.0.
+- Ferrix reports clipboard errors when a copy operation fails on the updated runtime.
