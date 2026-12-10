@@ -165,7 +165,7 @@ jobs:
             fi
           done
 
-          notes_file=CHANGES.md
+          notes_file="docs/release/${tag#v}/changes.md"
           if [[ ! -s $notes_file || ! $(<"$notes_file") =~ [^[:space:]] ]]; then
             echo "::error file=$notes_file::Write the release notes before tagging."
             exit 1
