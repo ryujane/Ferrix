@@ -1,8 +1,8 @@
 import type { RedisServerMetrics } from "ferrix/native";
-import { t } from "../../i18n";
+import { translateDynamic } from "../../i18n";
 
 export const m = (key: string, values?: Record<string, unknown>) =>
-  t(`monitoring.${key}`, values);
+  translateDynamic(`monitoring.${key}`, values);
 export const field = (value: RedisServerMetrics | undefined, name: string) =>
   value?.fields.find((item) => item.name === name)?.value;
 export function metric(

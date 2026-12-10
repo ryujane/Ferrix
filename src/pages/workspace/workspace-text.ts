@@ -1,4 +1,4 @@
-import { t } from "../../i18n";
+import { translateDynamic } from "../../i18n";
 
 export const workspaceT = (key: string, values?: Record<string, unknown>) =>
-  t(`workspace.${key}`, values);
+  translateDynamic(`workspace.${key}`, values);

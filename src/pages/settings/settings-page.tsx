@@ -25,7 +25,7 @@ import { editorLineHeight, fonts, scaledFontSize } from "../../fonts";
 import { Icon, type IconName } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
 import { useClipboardCopy } from "../../utils/clipboard";
-import { t, type LanguageSettings } from "../../i18n";
+import { t, translateDynamic, type LanguageSettings } from "../../i18n";
 import { CredentialSettingsSection } from "./credential-settings-section";
 import {
   createCredentialSettings,
@@ -40,6 +40,7 @@ import {
   type ThemePreference,
 } from "../../data/preferences";
 
+type SettingField = Exclude<keyof PreferencesDocument, "version">;
 type Category =
   | "general"
   | "appearance"
@@ -392,7 +393,7 @@ export function SettingsPage(props: {
     void save();
   });
 
-  const matches = (keys: string[]) => {
+  const matches = (keys: SettingField[]) => {
     const text = query().trim().toLowerCase();
     return (
       !text ||
@@ -403,17 +404,17 @@ export function SettingsPage(props: {
       )
     );
   };
-  const field = (area: Category, key: string) =>
+  const field = (area: Category, key: SettingField) =>
     (category() === "general" ||
       category() === area ||
       (category() === "safety" && key === "confirmExit")) &&
     matches([key]);
   const startup = () =>
-    ["language", "autoReconnect", "restoreTabs", "confirmExit"].some((key) =>
+    (["language", "autoReconnect", "restoreTabs", "confirmExit"] as const).some((key) =>
       field("general", key),
     );
   const appearance = () =>
-    ["theme", "uiFontScale", "editorFont", "fontSize"].some((key) =>
+    (["theme", "uiFontScale", "editorFont", "fontSize"] as const).some((key) =>
       field("appearance", key),
     );
   const browser = () =>
@@ -423,13 +424,13 @@ export function SettingsPage(props: {
   const credentialSection = () =>
     (category() === "general" || category() === "credentials") &&
     (!query().trim() ||
-      [
+      ([
         "credentials.title",
         "credentials.provider",
         "credentials.masterPassword",
         "credentials.keepassDescription",
         "credentials.nativeDescription",
-      ].some((key) =>
+      ] as const).some((key) =>
         t(key).toLowerCase().includes(query().trim().toLowerCase()),
       ) ||
       "native keychain keepass master password".includes(
@@ -603,7 +604,7 @@ export function SettingsPage(props: {
                 testID="settings-notice"
                 class={`text-(--text-size-12)/(--line-height-16) ${statusError() || (!status() && props.preferences.error()) ? "text-destructive" : "text-success"}`}
               >
-                {t(status() ?? props.preferences.error()!)}
+                {translateDynamic(status() ?? props.preferences.error()!)}
               </Text>
             </View>
           )}
@@ -889,7 +890,7 @@ export function SettingsPage(props: {
                     >
                       {select(
                         "formatter",
-                        ["auto", "json", "raw", "hex"].map((value) => ({
+                        (["auto", "json", "raw", "hex"] as const).map((value) => ({
                           value,
                           title: t(`settings.format.${value}`),
                         })),
@@ -913,11 +914,11 @@ export function SettingsPage(props: {
                   caption=""
                   color={token("steel")}
                 >
-                  {[
+                  {([
                     ["openSettings", "mod+,"],
                     ["search", "mod+f"],
                     ["save", "mod+s"],
-                  ].map(([key, command]) => (
+                  ] as const).map(([key, command]) => (
                     <View class="flex-row items-center justify-between py-4 border-b border-border/40">
                       <Text class="text-(--text-size-14)/(--line-height-20) text-foreground">
                         {t(`settings.${key}`)}
