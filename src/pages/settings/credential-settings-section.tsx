@@ -3,12 +3,12 @@ import { Action } from "../../components/action";
 import { Dot } from "../../components/dot";
 import { Field, ErrorText, Segments } from "../../components/form-controls";
 import { safeError } from "../../utils/errors";
-import { t } from "../../i18n";
+import { translateDynamic } from "../../i18n";
 import type {
   CredentialConfiguration,
   CredentialProvider,
 } from "../../data/credential-settings";
-const ct = (key: string) => t(`credentials.${key}`);
+const ct = (key: string) => translateDynamic(`credentials.${key}`);
 export function CredentialSettingsSection(props: {
   state: CredentialConfiguration;
 }) {

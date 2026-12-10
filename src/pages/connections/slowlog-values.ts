@@ -1,8 +1,8 @@
-import { t } from "../../i18n";
+import { translateDynamic } from "../../i18n";
 import type { RedisSlowlogEntry } from "ferrix/native";
 
 export const slowlogT = (key: string, values?: Record<string, unknown>) =>
-  t("slowlog." + key, values);
+  translateDynamic(`slowlog.${key}`, values);
 export function slowlogBytes(bytes?: Uint8Array | null) {
   if (!bytes?.length) return "";
   try {

@@ -3,6 +3,12 @@ import { setLocale, t } from "nsh/i18n";
 
 export { t } from "nsh/i18n";
 
+// Existing namespace helpers and runtime error messages can supply dynamic keys.
+export const translateDynamic = t as (
+  key: string,
+  values?: Record<string, unknown>,
+) => string;
+
 export type LanguagePreference = "system" | "zh-CN" | "en";
 const storageKey = "ferrix.language";
 
@@ -53,4 +59,4 @@ export function createLanguageSettings() {
 export type LanguageSettings = ReturnType<typeof createLanguageSettings>;
 
 export const hubT = (key: string, values?: Record<string, unknown>) =>
-  t(`hub.${key}`, values);
+  translateDynamic(`hub.${key}`, values);

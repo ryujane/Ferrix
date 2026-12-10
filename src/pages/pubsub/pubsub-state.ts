@@ -4,12 +4,12 @@ import type {
   RedisPubSubMessage,
   RedisSession,
 } from "ferrix/native";
-import { t } from "../../i18n";
+import { translateDynamic } from "../../i18n";
 import { safeError } from "../../utils/errors";
 import { display, encode, hex, text, unhex } from "./pubsub-values";
 
 export const p = (key: string, values?: Record<string, unknown>) =>
-  t(`pubsub.${key}`, values);
+  translateDynamic(`pubsub.${key}`, values);
 export type PubSubReceiver = Pick<
   RedisPubSub,
   | "subscribe"

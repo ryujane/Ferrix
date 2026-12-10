@@ -19,9 +19,12 @@ export function UpdateStatus(props: { updates: AppUpdates; testID?: string }) {
       return t("updates.packageDownloaded", { version: value.update.version });
     if (value.phase === "available" && !value.update.canInstall)
       return t("updates.manualAvailable", { version: value.update.version });
-    return t(`updates.${value.phase}`, {
-      version: "update" in value ? value.update.version : undefined,
-    });
+    if (
+      value.phase === "available" || value.phase === "downloaded" ||
+      value.phase === "installing" || value.phase === "skipped"
+    )
+      return t(`updates.${value.phase}`, { version: value.update.version });
+    return t(`updates.${value.phase}`);
   }
   return (
     <Text

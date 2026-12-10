@@ -408,7 +408,7 @@ pub fn KeyRows(props: KeyRowsProps, cx: Scope<KeyRowsEvent>) -> impl IntoElement
                     .flex_grow(1.0)
                     .min_h(px(0.0))
                     .child(
-                        virtual_list(
+                        list(
                             move || count.get(),
                             move |position| {
                                 let row = computed(move || {
