@@ -39,7 +39,9 @@ jobs:
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - name: Install NSH
-        run: bash .github/scripts/setup-nsh.sh nsh-linux-x86_64.tar.gz
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
 
       - name: Type check
         run: nsh check

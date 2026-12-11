@@ -33,22 +33,18 @@ jobs:
             target: macos
             platform: macos-aarch64
             extension: tar.gz
-            cli: nsh-macos-arm64.tar.gz
           - runner: macos-15-intel
             target: macos
             platform: macos-x86_64
             extension: tar.gz
-            cli: nsh-macos-x86_64.tar.gz
           - runner: windows-2025
             target: windows
             platform: windows-x86_64
             extension: zip
-            cli: nsh-windows-x86_64.zip
           - runner: ubuntu-24.04
             target: linux
             platform: linux-x86_64
             extension: tar.gz
-            cli: nsh-linux-x86_64.tar.gz
 
     steps:
       - uses: actions/checkout@v7
@@ -79,9 +75,9 @@ jobs:
           printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' 'RUST_MIN_STACK=268435456' >> "$GITHUB_ENV"
 
       - name: Install NSH
-        env:
-          NSH_ARCHIVE: ${{ matrix.cli }}
-        run: bash .github/scripts/setup-nsh.sh "$NSH_ARCHIVE"
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
 
       - name: Build desktop archive
         env:
@@ -148,7 +144,9 @@ jobs:
           path: .nsh/release
 
       - name: Install NSH
-        run: bash .github/scripts/setup-nsh.sh nsh-linux-x86_64.tar.gz
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
 
       - name: Publish release and assets
         env:
