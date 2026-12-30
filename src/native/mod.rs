@@ -1,5 +1,6 @@
 //! Native interfaces exposed to TSX through the crate's registry.
 
+mod ai;
 mod app_store;
 mod connection_credentials;
 mod credential_backends;
@@ -15,7 +16,9 @@ mod redis;
 mod security;
 mod value_codec;
 mod version;
+pub(crate) use ai::engine::AiChat;
 pub(crate) use app_store::AppStore;
+pub(crate) use app_store::ai::AiStore;
 pub(crate) use key_inventory::KeyInventory;
 pub(crate) use key_rows::KeyRows;
 pub(crate) use redis::{
