@@ -26,10 +26,61 @@ test("AI setup opens settings and panel shortcuts respect input focus", async ()
   expect(app.value("ai-composer")).toBe("draft");
   await app.type("outside", "x");
   await app.keyboard.press("mod+n");
-  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+  expect(app.texts()).toContain("calls=0/0/0/ask");
   await app.type("ai-composer", "!");
   await app.keyboard.press("mod+n");
-  expect(app.texts("calls")).toEqual(["0/1/0/ask"]);
+  expect(app.texts()).toContain("calls=0/1/0/ask");
+});
+
+test("AI locked vault offers unlock and still allows a credential-free model", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.press("lock");
+  await app.type("ai-composer", "draft");
+  expect(app.enabled("ai-send")).toBe(false);
+  await app.submit("ai-composer");
+  expect(app.texts()).toContain("calls=0/0/0/ask");
+  await app.press("ai-unlock");
+  expect(app.texts()).toContain("unlocks=1 history=0 saved=2");
+  await app.press("ai-model");
+  await app.press("text:Offline");
+  expect(app.shows("ai-unlock")).toBe(true);
+  expect(app.value("ai-composer")).toBe("draft");
+  expect(app.enabled("ai-send")).toBe(true);
+  await app.press("ai-send");
+  expect(app.texts()).toContain("calls=1/0/0/ask");
+});
+
+test("AI locked history allows deleting one chat without clearing the others", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.press("lock");
+  await app.press("ai-history");
+  await app.press("ai-history-delete-Alpha");
+  expect(app.texts()).toContain("unlocks=0 history=0 saved=2");
+  await app.press("ai-history-confirm-Alpha");
+  expect(app.shows("ai-session-Alpha")).toBe(false);
+  expect(app.shows("ai-session-Beta")).toBe(true);
+  expect(app.texts()).toContain("unlocks=0 history=0 saved=1");
+});
+
+test("AI locked history remains searchable and clearing all requires confirmation", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.press("lock");
+  await app.press("ai-history");
+  await app.type("ai-history-search", "Alpha");
+  expect(app.shows("ai-session-Alpha")).toBe(true);
+  expect(app.shows("ai-session-Beta")).toBe(false);
+  await app.press("ai-clear-history");
+  await app.press("ai-clear-history-cancel");
+  expect(app.texts()).toContain("unlocks=0 history=0 saved=2");
+  expect(app.value("ai-history-search")).toBe("Alpha");
+  await app.press("ai-clear-history");
+  await app.press("ai-clear-history-confirm");
+  expect(app.texts()).toContain("unlocks=0 history=1 saved=0");
+  expect(app.enabled("ai-clear-history")).toBe(false);
+  expect(app.texts()).toContain("clears=0");
 });
 
 test("AI focus shortcut returns from history without clearing the draft", async () => {
@@ -41,9 +92,9 @@ test("AI focus shortcut returns from history without clearing the draft", async 
   await app.keyboard.press("mod+l");
   expect(app.shows("ai-clear-confirm")).toBe(false);
   expect(app.value("ai-composer")).toBe("draft");
-  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+  expect(app.texts()).toContain("calls=0/0/0/ask");
   await app.keyboard.press("enter");
-  expect(app.texts("calls")).toEqual(["1/0/0/ask"]);
+  expect(app.texts()).toContain("calls=1/0/0/ask");
 });
 
 test("AI focus shortcut stays in the panel and follows the shortcut setting", async () => {
@@ -60,7 +111,7 @@ test("AI focus shortcut stays in the panel and follows the shortcut setting", as
   expect(app.shows("ai-model-search")).toBe(true);
   await app.keyboard.press("mod+shift+l");
   expect(app.value("ai-composer")).toBe("draft");
-  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+  expect(app.texts()).toContain("calls=0/0/0/ask");
 });
 
 test("AI clear requires confirmation from both the menu and slash command", async () => {
@@ -78,11 +129,11 @@ test("AI clear requires confirmation from both the menu and slash command", asyn
   await app.type("ai-composer", "/clear");
   await app.submit("ai-composer");
   expect(app.shows("ai-clear-confirm")).toBe(true);
-  expect(app.texts("clears")).toEqual(["0"]);
+  expect(app.texts()).toContain("clears=0");
   await app.press("ai-clear-confirm");
-  expect(app.texts("clears")).toEqual(["1"]);
+  expect(app.texts()).toContain("clears=1");
   expect(app.value("ai-composer")).toBe("");
-  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+  expect(app.texts()).toContain("calls=0/0/0/ask");
 });
 
 test("AI composer keeps references, commands and templates local until send", async () => {
@@ -90,13 +141,13 @@ test("AI composer keeps references, commands and templates local until send", as
   await app.press("ai-settings-link");
   await app.type("ai-composer", "/agent");
   await app.submit("ai-composer");
-  expect(app.texts("calls")).toEqual(["0/0/0/agent"]);
+  expect(app.texts()).toContain("calls=0/0/0/agent");
   await app.type("ai-composer", "/sample");
   await app.submit("ai-composer");
   expect(app.value("ai-composer")).toBe("sample prompt");
   await app.type("ai-composer", " @demo");
   await app.keyboard.press("tab");
-  expect(app.texts("calls")).toEqual(["0/0/1/agent"]);
+  expect(app.texts()).toContain("calls=0/0/1/agent");
   expect(app.value("ai-composer")).toBe("sample prompt ");
   await app.keyboard.press("shift+enter");
   expect(app.value("ai-composer")).toBe("sample prompt \n");
@@ -104,7 +155,7 @@ test("AI composer keeps references, commands and templates local until send", as
   expect(app.enabled("ai-send")).toBe(false);
   await app.compose("ai-composer", "");
   await app.submit("ai-composer");
-  expect(app.texts("calls")).toEqual(["1/0/1/agent"]);
+  expect(app.texts()).toContain("calls=1/0/1/agent");
 });
 
 test("AI composer honors the custom send key and does not intercept it during composition", async () => {
@@ -118,7 +169,7 @@ test("AI composer honors the custom send key and does not intercept it during co
   expect(app.enabled("ai-send")).toBe(false);
   await app.compose("ai-composer", "");
   await app.keyboard.press("mod+enter");
-  expect(app.texts("calls")).toEqual(["1/0/0/ask"]);
+  expect(app.texts()).toContain("calls=1/0/0/ask");
 });
 
 test("AI triggers do not treat paths, emails or mid-word cursors as commands", () => {
