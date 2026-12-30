@@ -681,3 +681,91 @@ async fn locked_requests_block_each_secret_kind_but_allow_keyless_loopback() {
     .unwrap();
     assert_eq!(models.unwrap(), ["local-model"]);
 }
+
+#[test]
+fn rejected_short_keys_never_reach_sqlite_keepass_copies_or_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let mut db = open_metadata(&path).unwrap();
+    let password = "synthetic-master";
+    let vault =
+        KeePassVault::create_or_unlock(dir.path(), password.into(), Some(password.into())).unwrap();
+    app_store::migrate_provider(&mut db, &TestVault::default(), &vault).unwrap();
+    let mut initial = sample();
+    initial.provider.base_url = "http://127.0.0.1:8123/v1".into();
+    initial.secret.as_mut().unwrap().api_key = Some("qaX731".into());
+    providers::save(&path, &mut db, initial.clone()).unwrap();
+    let before = read(&db);
+    let original = reference(&db);
+    let file = keepass_vault::path(dir.path());
+    let encrypted = std::fs::read(&file).unwrap();
+    for segment in [
+        "tenant-qaX731",
+        "xqaX731y",
+        "tenant-%71aX731",
+        "tenant-%2571aX731",
+        "qaZ298-suffix",
+        "xqaZ298y",
+    ] {
+        let mut edit = initial.clone();
+        edit.provider.base_url = format!("http://127.0.0.1:8123/{segment}/v1");
+        edit.secret.as_mut().unwrap().api_key = Some("qaZ298".into());
+        assert_eq!(
+            providers::save(&path, &mut db, edit).unwrap_err().code(),
+            Some("AI_INVALID_PROVIDER")
+        );
+        assert_eq!(read(&db), before);
+        assert_eq!(reference(&db), original);
+        assert!(std::fs::read(&file).unwrap() == encrypted);
+    }
+    let mut clear = initial.clone();
+    clear.provider.base_url = "http://127.0.0.1:8123/tenant-qaX731/v1".into();
+    clear.secret.as_mut().unwrap().api_key = Some(String::new());
+    assert_eq!(
+        resolve_input(&path, clear).err().unwrap().code(),
+        Some("AI_INVALID_PROVIDER")
+    );
+    assert!(resolve_provider(&path, "provider-a").unwrap().secret == initial.secret.unwrap());
+
+    // Copy only the previously saved metadata, even with the vault locked.
+    keepass_vault::lock(dir.path());
+    let mut copy = before.providers[0].clone();
+    copy.id = "copy".into();
+    copy.enabled = false;
+    providers::save(
+        &path,
+        &mut db,
+        AiProviderInput {
+            provider: copy,
+            secret: None,
+        },
+    )
+    .unwrap();
+    let public = export(&db).unwrap();
+    let data: Export = parse(&public).unwrap();
+    assert_eq!(data.providers.len(), 2);
+    for provider in data.providers {
+        assert_eq!(provider.base_url, "http://127.0.0.1:8123/v1");
+        assert!(
+            !provider.has_api_key && !provider.proxy.has_password && provider.headers.is_empty()
+        );
+    }
+    assert!(!public.contains(&original));
+    assert_eq!(
+        db.query_row("SELECT COUNT(credential_ref) FROM ai_providers", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM credential_gc", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    for marker in ["qaX731", "qaZ298", "%71aX731", "%2571aX731", "synthetic-"] {
+        assert!(!public.contains(marker));
+        no_marker(&path, marker);
+    }
+}
