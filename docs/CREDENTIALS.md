@@ -46,9 +46,11 @@ removes the old values. Copying a provider and exporting AI settings both
 omit its secrets and custom headers. Check
 imported endpoints and proxies before supplying credentials and enabling them.
 
-Locking KeePass leaves provider metadata and saved history readable. Requests
-that need stored secrets require an unlocked vault. A provider without any
-stored secrets can still be used. The vault does **not** encrypt
+Locking KeePass cancels active AI requests and releases Redis tool bindings.
+Provider metadata and saved history remain readable. Requests that need stored
+secrets require an unlocked vault. A local provider with **No key**, no custom
+headers and no proxy password can still be used. Choose **Unlock** to open
+credential settings. The vault does **not** encrypt
 [conversation history](AI.md#what-ferrix-saves). Treat `app.sqlite3`, its
 backups and conversation exports as sensitive even after locking the vault.
 

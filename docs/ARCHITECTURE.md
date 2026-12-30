@@ -328,16 +328,31 @@ or providers.
   and regular conversations. Temporary conversations bypass persistence.
   Provider secrets are write-only from the UI. Rust resolves them through the
   [shared vault](CREDENTIALS.md#ai-provider-credentials) for a request.
+- `AiFiles` handles user-initiated local file drops and exports. Context
+  actions use `AiPreview` to redact snapshots before attaching them. The
+  native engine applies redaction again when preparing model requests.
 - `AiChat` in `ai/engine.rs` owns active runs. The client polls events by run ID
   and answers pending prompts by request ID. A stored target identifies a
   connection and database. Only a live binding to a native Redis Session can
   give a run access to that target. Grants and approvals stay in memory.
+  Keep model-facing aliases local to the run. Resolve them to native bindings
+  for tool calls and use the actual targets for local approval cards.
+- Register runs before resolving credentials. The storage layer can cancel
+  runs and provider probes under `app.lock`. Do not enter storage while holding
+  the engine registry lock. Changing a provider invalidates its grants.
+  Locking the vault cancels active requests and drops all live bindings.
 - `ai/transport.rs` handles model HTTP requests and protocol-specific streaming.
   `ai/policy.rs` handles command classification and redaction. Treat model
-  output, attachments and tool results as untrusted data. Ask cannot call tools.
+  output, attachments and tool results as untrusted data. Ask, title and
+  summary requests cannot call tools. Cross-provider history checks include
+  earlier summaries and run before model requests.
 - `redis/ai.rs` isolates Agent traffic from the Workspace and Console. Check
   policy before execution, require a fresh approval for each write or unknown
   command and stop on an unknown write outcome. Never replay that operation.
+  The engine batches up to four consecutive reads and serializes writes
+  within each run. A prepared write holds its connection through approval.
+  A code block execution request uses the same policy and a single bound
+  target. It skips the model call and requires approval even for a read.
 
 ## Rust and TSX responsibilities
 
@@ -400,13 +415,19 @@ UI/platform ordering.
   platform input. Headless results alone do not verify macOS window behavior.
 - Exercise AI with a disposable datadir, a loopback model fixture and isolated
   Redis instances. Have the fixture request a tool in Ask and verify no Redis
-  command runs. In Agent, grant one target and deny another. Check that a write
+  command runs. In Agent, inspect the model request for aliases and the absence
+  of private connection labels and IDs. Grant one target and deny another.
+  Verify that only the approved target is read. Check that a write
   approval cannot be reused, an unknown command needs its own prompt and
   `FLUSHDB` never reaches Redis. Drop a write reply and count executions.
 - Save distinct synthetic markers in regular and temporary chats and restart.
   Only the regular chat should survive. Check that clearing history removes it,
   the vault stays separate and configuration exports contain neither marker
   nor any test credential.
+- Lock KeePass during a streamed response. Verify cancellation, access to
+  saved history and a keyless loopback provider, and rejection of a request
+  that needs a stored API key. Check that focusing the composer with
+  `Mod+L` preserves the draft and that cancelling the clear dialog keeps it.
 - Verify Windows and Linux behavior on those platforms when adding platform
   integrations or preparing their releases.
 
