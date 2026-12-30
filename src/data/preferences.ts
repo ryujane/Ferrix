@@ -11,7 +11,7 @@ export const aiShortcutOptions = {
   newChat: ["mod+n", "mod+shift+n", "mod+alt+n"],
   history: ["mod+shift+h", "mod+shift+y"],
   model: ["mod+shift+m", "mod+shift+p"],
-  clear: ["mod+l", "mod+shift+l", "mod+alt+l"],
+  focusInput: ["mod+l", "mod+shift+l", "mod+alt+l"],
   stop: ["escape", "mod+.", "mod+shift+."],
   send: ["enter", "mod+enter"],
 };
