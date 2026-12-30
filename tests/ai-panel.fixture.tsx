@@ -12,6 +12,7 @@ function Fixture() {
   setLocale("en");
   const draft = signal(""),
     sends = signal(0),
+    clears = signal(0),
     created = signal(0),
     references = signal(0);
   const ready = signal(false),
@@ -44,6 +45,11 @@ function Fixture() {
       draft: draft(),
     }),
     setDraft: draft.set,
+    totals: () => ({}),
+    clear: () => {
+      clears.set(clears() + 1);
+      draft.set("");
+    },
     setMode: mode.set,
     send: () => {
       sends.set(sends() + 1);
@@ -71,6 +77,7 @@ function Fixture() {
         class="h-8"
         onChange={({ value }) => custom.set(value === "custom")}
       />
+      <Text testID="clears">{String(clears())}</Text>
       <Text testID="calls">
         {[sends(), created(), references(), mode()].join("/")}
       </Text>
@@ -83,7 +90,7 @@ function Fixture() {
           newChat: "mod+n",
           history: "mod+shift+h",
           model: "mod+shift+m",
-          clear: "mod+l",
+          focusInput: custom() ? "mod+shift+l" : "mod+l",
           stop: "escape",
           send: custom() ? "mod+enter" : "enter",
         }}

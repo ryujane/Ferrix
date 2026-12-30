@@ -31,6 +31,7 @@ export function Composer(props: {
   ai: AiState;
   context: AiContextActions;
   visible: boolean;
+  focusRequest: number;
   sendKey: string;
   stopKey: string;
   onCommand: (command: Command) => void;
@@ -60,6 +61,8 @@ export function Composer(props: {
   const sessionId = computed(() => ai.current()?.id);
   effect(() => {
     sessionId();
+    // A request also refocuses an already mounted composer after a message edit.
+    void props.focusRequest;
     if (props.visible) input()?.focus();
   });
 
