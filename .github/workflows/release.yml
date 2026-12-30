@@ -12,7 +12,7 @@ concurrency:
   group: release-${{ github.ref }}
 
 env:
-  NSH_VERSION: v0.9.0
+  NSH_VERSION: "0.11"
 
 defaults:
   run:
