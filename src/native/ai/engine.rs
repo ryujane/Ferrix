@@ -84,6 +84,8 @@ pub struct AiChat;
 
 #[module]
 impl AiChat {
+    /// Bind the conversation's AiTarget JSON to a live Redis session and database.
+    /// Reject stale generations. Each new binding requires fresh authorization.
     pub fn bind(
         session_id: String,
         target_json: String,
@@ -102,14 +104,20 @@ impl AiChat {
         REGISTRY.lock().unwrap().bind(session_id, target, handle)
     }
 
+    /// Remove the target ID and its grants from the conversation.
+    /// Removing a binding cancels the conversation's active run.
     pub fn unbind(session_id: String, target_id: String) {
         REGISTRY.lock().unwrap().unbind(&(session_id, target_id));
     }
 
+    /// Revoke all provider grants for the conversation's target ID and cancel
+    /// the active run. Keep the binding for future authorization.
     pub fn revoke(session_id: String, target_id: String) {
         REGISTRY.lock().unwrap().revoke(&(session_id, target_id));
     }
 
+    /// Cancel the conversation's active run and discard all its bindings and grants.
+    /// The underlying Redis sessions remain open.
     pub fn release(session_id: String) {
         REGISTRY.lock().unwrap().release(&session_id);
     }
@@ -134,16 +142,23 @@ impl AiChat {
         Ok(id)
     }
 
+    /// Drain the run ID's ordered events as a JSON array, possibly empty.
+    /// Reading the terminal event retires the run ID.
     pub fn poll(run_id: String) -> Result<String, JsError> {
         REGISTRY.lock().unwrap().poll(&run_id)
     }
 
+    /// Request cancellation by run ID. Keep polling for the terminal event.
+    /// An interrupted write may have executed and is never retried automatically.
     pub fn cancel(run_id: String) {
         if let Ok(run) = REGISTRY.lock().unwrap().get(&run_id) {
             run.cancel.cancel();
         }
     }
 
+    /// Answer the pending request ID for this run. Use `once` for this run,
+    /// `session` for this conversation, provider and target, or `deny` to refuse.
+    /// Cross-provider history transfers accept only `once` or `deny`.
     pub fn authorize(run_id: String, request_id: String, scope: String) -> Result<(), JsError> {
         let choice = match scope.as_str() {
             "once" => Answer::Once,
@@ -158,6 +173,8 @@ impl AiChat {
             .answer(&request_id, choice)
     }
 
+    /// Allow or deny the run's pending command request ID exactly once.
+    /// Success records the decision. Poll for the actual execution outcome.
     pub fn approve(run_id: String, request_id: String, allow: bool) -> Result<(), JsError> {
         REGISTRY
             .lock()
@@ -166,6 +183,8 @@ impl AiChat {
             .answer(&request_id, Answer::Approve(allow))
     }
 
+    /// Continue the run at its pending budget request ID with a fresh budget.
+    /// This neither authorizes commands nor replays completed operations.
     pub fn resume(run_id: String, request_id: String) -> Result<(), JsError> {
         REGISTRY
             .lock()
@@ -174,10 +193,15 @@ impl AiChat {
             .answer(&request_id, Answer::Resume)
     }
 
+    /// Use AiProviderInput JSON to fetch model IDs as a JSON array.
+    /// Provider changes or a vault lock cancel the request.
     pub fn list_models(input_json: String, sys: System) -> Result<Later<String>, JsError> {
         probe(input_json, None, path(sys)?)
     }
 
+    /// Test the given model ID using AiProviderInput JSON without Redis tools.
+    /// Resolve to AiTestResult JSON with latencyMs and message, or reject on
+    /// failure, provider changes or a vault lock.
     pub fn test_provider(
         input_json: String,
         model: String,
