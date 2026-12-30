@@ -48,6 +48,7 @@ impl CredentialSettings {
             let target = KeePassVault::create_or_unlock(datadir, master_password, confirmation)?;
             if backends::provider(&db)? != "keepass" {
                 store::migrate_provider(&mut db, native.as_ref(), &target)?;
+                super::ai::engine::invalidate_provider(None);
             }
             let _ = store::collect_garbage(&mut db, &target);
             let _ = store::cleanup_native_after_keepass(&mut db, &target, native.as_ref());
@@ -81,6 +82,7 @@ impl CredentialSettings {
             let native = backends::native(path);
             let mut db = store::open(path, native.as_ref())?;
             let vault = KeePassVault::unlock(path.parent().unwrap(), master_password)?;
+            let _ = store::collect_garbage(&mut db, &vault);
             let _ = store::cleanup_native_after_keepass(&mut db, &vault, native.as_ref());
             status(path)
         })
