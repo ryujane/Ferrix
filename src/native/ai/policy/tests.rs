@@ -304,8 +304,6 @@ fn protects_bare_scalars_and_projections() {
         "HMGET account normal customer_id",
         "JSON.GET k $.nested.apiKey",
         "JSON.GET k $['token']",
-        "HVALS account",
-        "JSON.GET account $.*",
         "SORT h GET account:*->password",
         "HSET account token synthetic",
         "AUTH user synthetic",
@@ -368,4 +366,102 @@ fn context_edges_and_repeated_fields_do_not_reintroduce_secrets() {
         r.result(&["SCAN", "0"], &data),
         json!({"data":["[REDACTED]","shown"],"truncated":true})
     );
+}
+
+#[test]
+fn masks_partial_results_before_serialization_and_context_preview() {
+    let r = redactor();
+    for line in [
+        "HVALS account",
+        "SORT h GET account:*->color",
+        "getRange profile 13 26",
+        "SuBsTr profile -20 -7",
+        "GETBIT profile 108",
+        "BITFIELD_RO profile GET u8 104",
+        "BITFIELD profile GET i8 104",
+        "LINDEX profile 1",
+        "LRANGE profile 1 1",
+        "RPOP profile",
+        "JSON.ARRPOP profile $",
+        "JSON.GET profile $.*",
+        "JSON.GET profile $.items[1]",
+        "SETBIT profile 108 1",
+        "BITCOUNT profile 13 13",
+    ] {
+        let argv: Vec<_> = line.split_whitespace().collect();
+        // The approval shows exactly what would execute. It has no response yet.
+        let approval = json!({"argv":argv});
+        assert_eq!(r.result(&argv, &approval), approval);
+        for truncated in [false, true] {
+            let raw = json!({"data":"sample-private","truncated":truncated,
+                "scope":{"start":13,"endInclusive":26,"length":53}});
+            let event = r.result(&argv, &raw);
+            assert_eq!(event["data"], "[REDACTED]", "{line}");
+            assert_eq!(event["reason"], "partial_projection");
+            assert_eq!(event["truncated"], truncated);
+            assert_eq!(event["scope"]["start"], 13);
+            assert!(!event.to_string().contains("sample-private"));
+        }
+        let preview = AiPreview::redact(
+            json!({"argv":argv,"selection":"sample-private"}).to_string(),
+            vec![],
+            vec![],
+        );
+        assert!(!preview.contains("sample-private"), "{line}");
+    }
+    let full = r.result(
+        &["GET", "profile"],
+        &json!({"data":r#"{"password":"sample-private","name":"sample-visible"}"#}),
+    );
+    assert!(!full.to_string().contains("sample-private"));
+    assert!(full.to_string().contains("sample-visible"));
+}
+
+#[test]
+fn json_paths_protect_write_replies_and_nested_previews() {
+    let r = redactor();
+    for argv in [
+        vec!["JSON.ARRPOP", "profile", "$.*", "0"],
+        vec!["JSON.ARRPOP", "profile", r#"$['pass\u0077ord']"#],
+        vec!["JSON.MGET", "one", "two", "$..*"],
+        vec!["JSON.GET", "profile", "$[0:2]"],
+        vec!["JSON.GET", "profile", "$.items[?(@.code)]"],
+        vec!["JSON.MSET", "one", "$.price", "42", "two", "$.*", "42"],
+    ] {
+        let raw = json!({"data":"sample-private","before":[{"data":["sample-private"]}],
+            "after":[{"data":["sample-private"]}]});
+        assert!(
+            !r.result(&argv, &raw).to_string().contains("sample-private"),
+            "{argv:?}"
+        );
+    }
+    let raw = json!({"before":[{"scope":{"path":"$.password"},"data":["sample-private"]}],
+        "after":[{"scope":{"path":"$.items[0].name"},"data":["sample-visible"]}]});
+    let safe = r.result(&["EXPIRE", "profile", "30"], &raw).to_string();
+    assert!(!safe.contains("sample-private"));
+    assert!(safe.contains("sample-visible"));
+}
+
+#[test]
+fn truncated_values_are_omitted_but_page_limits_keep_complete_members() {
+    let r = redactor();
+    let sample = json!({"data":"sample-private","truncated":true,"scope":{"byteLimit":4096}});
+    let safe = r.result(&["GET", "profile"], &sample);
+    assert_eq!(safe["data"], "[REDACTED]");
+    assert_eq!(safe["reason"], "truncated_value");
+    let list = json!({"data":["password","sample-private","sample-visible"],"truncated":true});
+    let clean = r.result(&["LRANGE", "list", "0", "49"], &list);
+    assert_eq!(clean["data"][1], "[REDACTED]");
+    assert_eq!(clean["data"][2], "sample-visible");
+    let page = json!({"data":[{"omitted":true,"bytes":5100,"reason":"truncated_value"},
+        "sample-visible",r#"{"token":"sample-private"}"#],"truncated":true});
+    for argv in [
+        vec!["LRANGE", "list", "0", "49"],
+        vec!["MGET", "one", "two", "three"],
+    ] {
+        let safe = r.result(&argv, &page);
+        assert_eq!(safe["data"][0]["reason"], "truncated_value");
+        assert_eq!(safe["data"][1], "sample-visible");
+        assert!(!safe.to_string().contains("sample-private"));
+    }
 }

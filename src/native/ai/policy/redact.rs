@@ -3,7 +3,7 @@
 //! For this reason the original argv must accompany every Redis result.
 
 use regex::{Regex, RegexSet, RegexSetBuilder};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::LazyLock;
 use zeroize::Zeroizing;
 
@@ -25,6 +25,64 @@ static MATERIAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_.@:/?*+-]+").unwrap());
+
+// Only direct fields preserve an unambiguous name. An array index is
+// safe en route to a named member, not as the final scalar selection.
+static NAMED_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:\$|\.|\$?(?:(?:\.[\p{L}\p{N}_-]+)|(?:\[-?[0-9]+\]))*\.[\p{L}\p{N}_-]+)\z")
+        .unwrap()
+});
+
+fn partial_projection<T: AsRef<[u8]>>(argv: &[T]) -> bool {
+    let arg = |i: usize| {
+        argv.get(i)
+            .and_then(|v| std::str::from_utf8(v.as_ref()).ok())
+            .unwrap_or_default()
+    };
+    let path = |i| !NAMED_PATH.is_match(arg(i));
+    match arg(0).to_ascii_uppercase().as_str() {
+        // Byte and bit ranges can reconstruct a protected field even
+        // when the requested slice fits entirely within the byte limit.
+        "GETRANGE" | "SUBSTR" | "GETBIT" | "SETBIT" | "BITFIELD" | "BITFIELD_RO" | "BITPOS"
+        | "LINDEX" | "LPOP" | "RPOP" | "LMPOP" | "LMOVE" | "RPOPLPUSH" | "LTRIM"
+        | "JSON.ARRPOP" | "JSON.ARRTRIM" | "HVALS" | "SORT" | "SORT_RO" => true,
+        "BITCOUNT" => argv.len() > 2,
+        // A range starting mid-list may skip a preceding field label.
+        "LRANGE" => arg(2) != "0",
+        "JSON.GET" => (2..argv.len()).any(path),
+        "JSON.MGET" => path(argv.len() - 1),
+        "JSON.MSET" => (2..argv.len()).step_by(3).any(path),
+        name if name.starts_with("JSON.") => argv.len() > 2 && path(2),
+        _ => false,
+    }
+}
+
+// Copy only typed metadata. Never echo an arbitrary path, selection, nested
+// snapshot or sibling of a result whose field provenance was lost.
+fn omitted(value: &Value, reason: &str) -> Value {
+    let mut out = json!({"data": MASK, "reason":reason});
+    for flag in ["truncated", "binaryOmitted", "acknowledged"] {
+        if let Some(v) = value.get(flag).and_then(Value::as_bool) {
+            out[flag] = json!(v);
+        }
+    }
+    if let Some(scope) = value.get("scope") {
+        for field in [
+            "start",
+            "endInclusive",
+            "length",
+            "index",
+            "limit",
+            "byteLimit",
+            "totalBytes",
+        ] {
+            if let Some(n) = scope.get(field).filter(|n| n.is_number()) {
+                out["scope"][field] = n.clone();
+            }
+        }
+    }
+    out
+}
 
 // Only escaped literals and the two documented wildcards reach the regex
 // compiler. A rule set exceeding its limits must fail closed.
@@ -132,20 +190,10 @@ impl Redactor {
         let Ok(verb) = std::str::from_utf8(verb.as_ref()) else {
             return true;
         };
-        // Some projections strip field names or fetch keys indirectly.
-        // Do not expose anonymous values or rely on their shape afterwards.
         let command = verb.to_ascii_uppercase();
         if matches!(
             command.as_str(),
-            "AUTH"
-                | "HELLO"
-                | "ACL"
-                | "CONFIG"
-                | "MIGRATE"
-                | "SENTINEL"
-                | "HVALS"
-                | "SORT"
-                | "SORT_RO"
+            "AUTH" | "HELLO" | "ACL" | "CONFIG" | "MIGRATE" | "SENTINEL"
         ) || self.credential(verb)
         {
             return true;
@@ -155,14 +203,21 @@ impl Redactor {
                 return true;
             };
             self.sensitive(s)
-                || (matches!(command.as_str(), "JSON.GET" | "JSON.MGET")
-                    && s.contains(['*', '?', '\\', ',']))
         })
     }
 
     pub(crate) fn result<T: AsRef<[u8]>>(&self, argv: &[T], data: &Value) -> Value {
         if self.unsafe_command(argv) {
             return MASK.into();
+        }
+        // The engine uses the same function for a command-only approval.
+        // Never hide harmless argv just because the reply will be omitted.
+        if partial_projection(argv)
+            && !data
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.contains_key("argv"))
+        {
+            return omitted(data, "partial_projection");
         }
         self.value(data)
     }
@@ -211,6 +266,18 @@ impl Redactor {
         }
         match value {
             Value::Object(obj) => {
+                // The Redis sampler omits overlong values individually. A
+                // truncated page can still contain complete, named entries.
+                if value.get("truncated") == Some(&Value::Bool(true))
+                    && value.get("data").is_some_and(Value::is_string)
+                {
+                    return omitted(value, "truncated_value");
+                }
+                if let Some(path) = value.pointer("/scope/path").and_then(Value::as_str)
+                    && (!NAMED_PATH.is_match(path) || self.sensitive(path))
+                {
+                    return omitted(value, "partial_projection");
+                }
                 // A key, field or argv identifies the subject of the entire
                 // record, including siblings such as output, before and after.
                 for (name, data) in obj {
@@ -221,19 +288,23 @@ impl Redactor {
                             return MASK.into();
                         }
                         "argv" | "command" => {
-                            if let Some(arr) = data.as_array() {
+                            let args = if let Some(arr) = data.as_array() {
                                 let Some(args) =
                                     arr.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
                                 else {
                                     return MASK.into();
                                 };
-                                if self.unsafe_command(&args) {
-                                    return MASK.into();
-                                }
-                            } else if let Some(s) = data.as_str()
-                                && self.unsafe_command(&s.split_whitespace().collect::<Vec<_>>())
-                            {
+                                args
+                            } else if let Some(s) = data.as_str() {
+                                s.split_whitespace().collect()
+                            } else {
                                 return MASK.into();
+                            };
+                            if self.unsafe_command(&args) {
+                                return MASK.into();
+                            }
+                            if obj.len() > 1 && partial_projection(&args) {
+                                return omitted(value, "partial_projection");
                             }
                         }
                         _ => {}
