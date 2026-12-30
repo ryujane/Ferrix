@@ -55,6 +55,7 @@ type PanelProps = {
 export function AiPanel(props: PanelProps) {
   const ai = props.ai;
   const page = signal<Page>("chat");
+  const focusRequest = signal(0);
   const focused = signal(false),
     composing = signal(false);
   const configured = computed(() =>
@@ -119,7 +120,11 @@ export function AiPanel(props: PanelProps) {
         [keys.newChat]: () => create(),
         [keys.history]: () => show("history"),
         [keys.model]: () => show("model"),
-        [keys.clear]: () => show("clear"),
+        [keys.focusInput]: () => {
+          if (!configured() || !ai.current()) return;
+          back();
+          focusRequest.set(focusRequest() + 1);
+        },
         [keys.stop]: () => {
           if (busy()) ai.stop();
           else back();
@@ -296,6 +301,7 @@ export function AiPanel(props: PanelProps) {
               ai={ai}
               context={props.context}
               visible={props.visible}
+              focusRequest={focusRequest()}
               sendKey={props.shortcuts.send}
               stopKey={props.shortcuts.stop}
               onCompose={composing.set}
@@ -393,7 +399,14 @@ export function AiPanel(props: PanelProps) {
               </Text>
             ))}
             {(
-              ["newChat", "history", "model", "clear", "stop", "send"] as const
+              [
+                "newChat",
+                "history",
+                "model",
+                "focusInput",
+                "stop",
+                "send",
+              ] as const
             ).map((key) => (
               <Hint>
                 {keymap.label(props.shortcuts[key])} ·{" "}

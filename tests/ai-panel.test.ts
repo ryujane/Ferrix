@@ -32,6 +32,59 @@ test("AI setup opens settings and panel shortcuts respect input focus", async ()
   expect(app.texts("calls")).toEqual(["0/1/0/ask"]);
 });
 
+test("AI focus shortcut returns from history without clearing the draft", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "draft");
+  await app.keyboard.press("mod+shift+h");
+  await app.type("ai-history-search", "search");
+  await app.keyboard.press("mod+l");
+  expect(app.shows("ai-clear-confirm")).toBe(false);
+  expect(app.value("ai-composer")).toBe("draft");
+  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+  await app.keyboard.press("enter");
+  expect(app.texts("calls")).toEqual(["1/0/0/ask"]);
+});
+
+test("AI focus shortcut stays in the panel and follows the shortcut setting", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "draft");
+  await app.type("outside", "custom");
+  await app.keyboard.press("mod+shift+l");
+  await app.keyboard.press("enter");
+  expect(app.value("ai-composer")).toBe("draft");
+  await app.press("ai-model");
+  await app.type("ai-model-search", "demo");
+  await app.keyboard.press("mod+l");
+  expect(app.shows("ai-model-search")).toBe(true);
+  await app.keyboard.press("mod+shift+l");
+  expect(app.value("ai-composer")).toBe("draft");
+  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+});
+
+test("AI clear requires confirmation from both the menu and slash command", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "draft");
+  await app.keyboard.press("mod+l");
+  expect(app.shows("ai-clear-confirm")).toBe(false);
+  await app.press("ai-options");
+  await app.press("text:Clear chat");
+  expect(app.shows("ai-clear-confirm")).toBe(true);
+  await app.press("text:Back to chat");
+  expect(app.value("ai-composer")).toBe("draft");
+  await app.clear("ai-composer");
+  await app.type("ai-composer", "/clear");
+  await app.submit("ai-composer");
+  expect(app.shows("ai-clear-confirm")).toBe(true);
+  expect(app.texts("clears")).toEqual(["0"]);
+  await app.press("ai-clear-confirm");
+  expect(app.texts("clears")).toEqual(["1"]);
+  expect(app.value("ai-composer")).toBe("");
+  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+});
+
 test("AI composer keeps references, commands and templates local until send", async () => {
   const app = await panel();
   await app.press("ai-settings-link");
