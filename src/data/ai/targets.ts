@@ -53,7 +53,10 @@ export function createTargets(
 
   function lookup(sessionId: string, targetId: string) {
     return bindings().find(
-      (b) => b.sessionId === sessionId && b.target.id === targetId,
+      (b) =>
+        b.sessionId === sessionId &&
+        b.target.id === targetId &&
+        live(b.target.connectionId)?.session === b.handle,
     );
   }
 

@@ -2,7 +2,7 @@ import { cleanup, effect, signal, untracked } from "nsh";
 import { translateDynamic } from "../../i18n";
 import { aiClient } from "./client";
 import { parseAiCommand } from "./command";
-import type { AiAttachment, AiSession, AiSnapshot, AiTarget } from "./contract";
+import type { AiAttachment, AiSession, AiSnapshot } from "./contract";
 import {
   checkAttachments,
   context,
