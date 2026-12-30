@@ -13,6 +13,7 @@ use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot, watch},
 };
 
+pub(crate) mod ai;
 mod continuation;
 mod create_key;
 use create_key::CreateKeyOptions;
@@ -171,39 +172,13 @@ fn open_session(
             result = open_connection(&options, cluster_options.as_ref(), sentinel_options.as_ref()) => result,
         };
         let result = result.map(|connection| {
-            let (cancel, cancellation) = watch::channel(false);
-            let state = Arc::new(SessionState {
-                cluster_observation: StdMutex::new(match &connection {
-                    Connection::Cluster(cluster) => Some(cluster.observation()),
-                    _ => None,
-                }),
-                cluster_refresh: Mutex::new(()),
-                cluster_refresh_due: AtomicBool::new(false),
-                cluster_discovery: StdMutex::new(connection.cluster_endpoints()),
-                context: StdMutex::new(SessionContext {
-                    database: options.database.unwrap_or(0),
-                }),
-                admission_gate: StdMutex::new(false),
-                options,
-                cluster_options,
-                sentinel_options,
-                interactive: Mutex::new(Lane {
-                    connection: Some(connection),
-                    generation: Some(1),
-                }),
-                background: Mutex::new(Lane {
-                    connection: None,
-                    generation: None,
-                }),
-                cancel,
-                closed: AtomicBool::new(false),
-                generation: AtomicU64::new(1),
-                admission: Arc::new(Semaphore::new(16)),
-                background_admission: Arc::new(Semaphore::new(12)),
-                continuations: scan::ContinuationPool::new(),
-                pubsub_admission: Arc::new(Semaphore::new(1)),
-                console_admission: Arc::new(Semaphore::new(1)),
-            });
+            let mut state = SessionState::new(options, cluster_options, sentinel_options, &connection);
+            *state.interactive.get_mut() = Lane {
+                connection: Some(connection),
+                generation: Some(1),
+            };
+            let state = Arc::new(state);
+            let cancellation = state.cancel.subscribe();
             tokio::spawn(close_lanes(state.clone(), cancellation, permit));
             RedisSession { state }
         });
@@ -994,6 +969,8 @@ impl Drop for RedisSession {
     }
 }
 
+const SESSION_CAPACITY: usize = 16;
+
 struct SessionState {
     options: StandaloneOptions,
     // This lock makes database/generation observations and commits coherent.
@@ -1013,6 +990,7 @@ struct SessionState {
     generation: AtomicU64,
     admission: Arc<Semaphore>,
     background_admission: Arc<Semaphore>,
+    agent_admission: Arc<Semaphore>,
     continuations: scan::ContinuationPool,
     pubsub_admission: Arc<Semaphore>,
     console_admission: Arc<Semaphore>,
@@ -1060,6 +1038,48 @@ fn capacity() -> &'static Capacity {
 }
 
 impl SessionState {
+    fn new(
+        options: StandaloneOptions,
+        cluster_options: Option<ClusterOptions>,
+        sentinel_options: Option<SentinelOptions>,
+        connection: &Connection,
+    ) -> Self {
+        let (cancel, _) = watch::channel(false);
+        Self {
+            cluster_observation: StdMutex::new(match connection {
+                Connection::Cluster(cluster) => Some(cluster.observation()),
+                _ => None,
+            }),
+            cluster_refresh: Mutex::new(()),
+            cluster_refresh_due: AtomicBool::new(false),
+            cluster_discovery: StdMutex::new(connection.cluster_endpoints()),
+            context: StdMutex::new(SessionContext {
+                database: options.database.unwrap_or(0),
+            }),
+            admission_gate: StdMutex::new(false),
+            options,
+            cluster_options,
+            sentinel_options,
+            interactive: Mutex::new(Lane {
+                connection: None,
+                generation: None,
+            }),
+            background: Mutex::new(Lane {
+                connection: None,
+                generation: None,
+            }),
+            cancel,
+            closed: AtomicBool::new(false),
+            generation: AtomicU64::new(1),
+            admission: Arc::new(Semaphore::new(SESSION_CAPACITY)),
+            agent_admission: Arc::new(Semaphore::new(4)),
+            background_admission: Arc::new(Semaphore::new(12)),
+            continuations: scan::ContinuationPool::new(),
+            pubsub_admission: Arc::new(Semaphore::new(1)),
+            console_admission: Arc::new(Semaphore::new(1)),
+        }
+    }
+
     async fn connect(&self) -> Result<Connection, JsError> {
         self.connect_for_database(self.database()).await
     }
@@ -1130,7 +1150,12 @@ impl SessionState {
 
     async fn switch_database(&self, database: u32) -> Result<SessionInfo, JsError> {
         // Registrations include both queues, in-flight work and ready replies.
-        let _drained = self.admission.clone().acquire_many_owned(16).await.unwrap();
+        let _drained = self
+            .admission
+            .clone()
+            .acquire_many_owned(SESSION_CAPACITY as u32)
+            .await
+            .unwrap();
         let candidate = || async {
             let _execution = capacity().executing.acquire().await.unwrap();
             self.connect_for_database(database).await
