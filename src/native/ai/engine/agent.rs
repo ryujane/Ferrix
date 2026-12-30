@@ -4,6 +4,39 @@ use super::{budget::Budget, *};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
+/// Freeze the request's display order once. Only aliases travel over HTTP.
+/// The original provider call stays untouched for protocol continuation.
+pub(super) struct Routes(Vec<(String, String)>);
+
+impl Routes {
+    pub fn new(targets: &[AiTarget]) -> Self {
+        Self(
+            targets
+                .iter()
+                .enumerate()
+                .map(|(i, target)| (format!("target-{}", i + 1), target.id.clone()))
+                .collect(),
+        )
+    }
+
+    pub fn aliases(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(alias, _)| alias.as_str())
+    }
+
+    fn command(&self, call: &transport::Call, redactor: &Redactor) -> Result<Command, JsError> {
+        let mut cmd = Command::parse(&call.name, &call.arguments, redactor)?;
+        // Resolve exactly once, before any authorization, preview or dispatch.
+        // Never fall back to a matching native ID for an unknown alias.
+        let (_, id) = self
+            .0
+            .iter()
+            .find(|(alias, _)| alias == &cmd.tool.target_id)
+            .ok_or_else(unbound)?;
+        cmd.tool.target_id.clone_from(id);
+        Ok(cmd)
+    }
+}
+
 struct Command {
     argv: Vec<String>,
     tool: AiTool,
@@ -124,12 +157,16 @@ impl Agent<'_> {
         self.dispatch(vec![command], true).await.map(|_| ())
     }
 
-    pub async fn calls(&mut self, calls: &[transport::Call]) -> Result<Vec<String>, JsError> {
+    pub async fn calls(
+        &mut self,
+        calls: &[transport::Call],
+        routes: &Routes,
+    ) -> Result<Vec<String>, JsError> {
         // Reject an unsafe batch before executing any of its commands.
         let commands = calls
             .iter()
             .map(|call| {
-                let cmd = Command::parse(&call.name, &call.arguments, &self.redactor)?;
+                let cmd = routes.command(call, &self.redactor)?;
                 self.target(&cmd.tool.target_id)?;
                 Ok(cmd)
             })
@@ -309,6 +346,37 @@ mod tests {
             &json!({"targetId":"t","argv":argv}),
             &Redactor::new(&[], &[], &[]),
         )
+    }
+
+    #[test]
+    fn model_routes_reverse_order_to_native_approval_ids_without_rewriting_history() {
+        let targets = ["local-left", "local-right"].map(|id| AiTarget {
+            id: id.into(),
+            ..Default::default()
+        });
+        let routes = Routes::new(&targets);
+        let redactor = Redactor::new(&[], &[], &[]);
+        let call = |id: &str| transport::Call {
+            id: nonce(),
+            name: "redis_command".into(),
+            arguments: json!({"targetId":id,"argv":["SET","key","value"]}),
+        };
+        for (alias, native) in [("target-2", "local-right"), ("target-1", "local-left")] {
+            let original = call(alias);
+            let cmd = routes.command(&original, &redactor).unwrap();
+            assert_eq!(cmd.tool.target_id, native);
+            assert_eq!(cmd.argv, ["SET", "key", "value"]);
+            assert_eq!(original.arguments["targetId"], alias);
+        }
+        for id in [
+            "local-left",
+            "target-0",
+            "target-3",
+            "target-01",
+            "Target-1",
+        ] {
+            assert!(routes.command(&call(id), &redactor).is_err());
+        }
     }
 
     #[test]
