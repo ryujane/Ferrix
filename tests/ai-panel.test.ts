@@ -1,0 +1,132 @@
+import { expect, open, test } from "nsh/test";
+import type { AiProvider, AiSession } from "../src/data/ai/contract";
+import {
+  databaseNumber,
+  groupHistory,
+  modelGroups,
+  parseNumbers,
+  trigger,
+} from "../src/pages/ai/panel-values";
+
+const panel = () =>
+  open("./ai-panel.fixture.tsx", {
+    width: 320,
+    height: 650,
+    platform: "macos",
+  });
+
+test("AI setup opens settings and panel shortcuts respect input focus", async () => {
+  const app = await panel();
+  expect(app.shows("ai-composer")).toBe(false);
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "draft");
+  await app.keyboard.press("mod+shift+h");
+  expect(app.shows("ai-history-search")).toBe(true);
+  await app.press("ai-history");
+  expect(app.value("ai-composer")).toBe("draft");
+  await app.type("outside", "x");
+  await app.keyboard.press("mod+n");
+  expect(app.texts("calls")).toEqual(["0/0/0/ask"]);
+  await app.type("ai-composer", "!");
+  await app.keyboard.press("mod+n");
+  expect(app.texts("calls")).toEqual(["0/1/0/ask"]);
+});
+
+test("AI composer keeps references, commands and templates local until send", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "/agent");
+  await app.submit("ai-composer");
+  expect(app.texts("calls")).toEqual(["0/0/0/agent"]);
+  await app.type("ai-composer", "/sample");
+  await app.submit("ai-composer");
+  expect(app.value("ai-composer")).toBe("sample prompt");
+  await app.type("ai-composer", " @demo");
+  await app.keyboard.press("tab");
+  expect(app.texts("calls")).toEqual(["0/0/1/agent"]);
+  expect(app.value("ai-composer")).toBe("sample prompt ");
+  await app.keyboard.press("shift+enter");
+  expect(app.value("ai-composer")).toBe("sample prompt \n");
+  await app.compose("ai-composer", "ni");
+  expect(app.enabled("ai-send")).toBe(false);
+  await app.compose("ai-composer", "");
+  await app.submit("ai-composer");
+  expect(app.texts("calls")).toEqual(["1/0/1/agent"]);
+});
+
+test("AI composer honors the custom send key and does not intercept it during composition", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("outside", "custom");
+  await app.type("ai-composer", "draft");
+  await app.keyboard.press("enter");
+  expect(app.value("ai-composer")).toBe("draft\n");
+  await app.compose("ai-composer", "ni");
+  expect(app.enabled("ai-send")).toBe(false);
+  await app.compose("ai-composer", "");
+  await app.keyboard.press("mod+enter");
+  expect(app.texts("calls")).toEqual(["1/0/0/ask"]);
+});
+
+test("AI triggers do not treat paths, emails or mid-word cursors as commands", () => {
+  expect(trigger("/sample", 1)?.kind).toBe("command");
+  for (const s of ["a@b", "redis /clear", "/tmp/log", "explain\n/new"])
+    expect(trigger(s, s.length)).toBe(undefined);
+  expect(trigger("@key", 2)).toBe(undefined);
+  expect(trigger("查 @KEY 详情", 6)).toEqual({
+    kind: "reference",
+    start: 2,
+    query: "key",
+  });
+});
+
+test("AI DB and sampling overrides reject malformed or out-of-range values", () => {
+  for (const s of ["", "-1", "1e3", "1.5", "2147483648"])
+    expect(databaseNumber(s)).toBe(undefined);
+  expect(databaseNumber("0")).toBe(0);
+  const fields = {
+    temperature: "1.5",
+    topP: "0",
+    thinkingBudget: "",
+    maxTokens: "100",
+  };
+  expect(parseNumbers(fields, true)).toBe(undefined);
+  expect(parseNumbers(fields, false)).toEqual({
+    temperature: 1.5,
+    topP: 0,
+    maxTokens: 100,
+  });
+  expect(parseNumbers({ ...fields, maxTokens: ".5" }, false)).toBe(undefined);
+});
+
+test("AI history uses calendar days and recents distinguish endpoints", () => {
+  const now = new Date(2026, 0, 1, 0, 5);
+  const rows = [
+    {
+      providerId: "a",
+      model: "same",
+      messages: [] as AiSession["messages"],
+      updatedAt: 0,
+      pinned: true,
+    },
+    {
+      providerId: "b",
+      model: "same",
+      messages: [] as AiSession["messages"],
+      updatedAt: now.getTime() - 600000,
+    },
+  ] as AiSession[];
+  expect(groupHistory(rows, now).map(([key]) => key)).toEqual([
+    "pinned",
+    "yesterday",
+  ]);
+  const providers = ["a", "b", "c"].map((id) => ({
+    id,
+    name: id,
+    enabled: id !== "c",
+    models: [{ name: "Demo", id: "same", enabled: true }],
+  })) as AiProvider[];
+  const groups = modelGroups(providers, rows, "DEMO");
+  expect(groups.recent.map((i) => i.providerId)).toEqual(["b", "a"]);
+  expect(groups.groups.map((g) => g.name)).toEqual(["a", "b"]);
+});
