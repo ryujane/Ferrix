@@ -83,20 +83,23 @@ impl Worker {
                 return Ok(json!({"data":null,"truncated":false,"scope":{"missing":true}}));
             }
         }
+        // Read one lookahead byte. A concurrent writer can grow the value
+        // after STRLEN, so length alone cannot certify the prefix is complete.
         let bytes: Vec<u8> = self
             .query(
                 Some(key),
-                redis::cmd("GETRANGE").arg(key).arg(0).arg(STRING - 1),
+                redis::cmd("GETRANGE").arg(key).arg(0).arg(STRING),
             )
             .await?;
-        let mut sample = Sample {
-            truncated: length > bytes.len(),
-            ..Default::default()
+        let mut sample = Sample::default();
+        let data = if length > STRING || bytes.len() > STRING {
+            sample.omitted(length.max(bytes.len()))
+        } else {
+            sample.string(&bytes, STRING)
         };
-        let data = sample.string(&bytes, STRING);
         Ok(sample.finish(
             data,
-            json!({"offset":0,"bytes":bytes.len(),"totalBytes":length,"byteLimit":STRING}),
+            json!({"offset":0,"bytes":bytes.len().min(STRING),"totalBytes":length.max(bytes.len()),"byteLimit":STRING}),
         ))
     }
 
@@ -228,8 +231,7 @@ impl Worker {
                     .or_default() += 1;
                 meta
             } else if bytes.len() > STRING {
-                sample.truncated = true;
-                json!({"omitted":true,"keyBytes":bytes.len()})
+                sample.omitted(bytes.len())
             } else {
                 sample.string(bytes, STRING)
             };
@@ -254,6 +256,22 @@ impl Worker {
             scope["node"] = json!("one cluster node");
         }
         match name.as_str() {
+            "GETBIT" | "BITFIELD_RO" => {
+                scope = json!({"projection":"bits"});
+                sample.truncated = true;
+            }
+            "LINDEX" => {
+                scope = json!({"index":argv[2]});
+                sample.truncated = true;
+            }
+            "HGET" => scope = json!({"field":argv[2],"byteLimit":STRING}),
+            "JSON.MGET" => {
+                scope = json!({"path":argv.last(),"rowLimit":ROWS,"byteLimit":STRING});
+                if args.len() > ROWS + 2 {
+                    sample.truncated = true;
+                    args.drain(ROWS + 1..args.len() - 1);
+                }
+            }
             "HGETALL" | "HKEYS" | "HVALS" | "SMEMBERS" => {
                 args[0] = if name == "SMEMBERS" { "SSCAN" } else { "HSCAN" }.into();
                 args.push("0".into());
@@ -333,7 +351,9 @@ impl Worker {
                 }
                 end = end.min(length - 1);
                 let stop = end.min(start.saturating_add(limit as i64 - 1));
-                sample.truncated = stop < end;
+                // Selecting a short slice is still a projection, even when
+                // the requested range itself fits within the response limit.
+                sample.truncated = start != 0 || stop < length - 1;
                 args[2] = start.to_string();
                 args[3] = stop.to_string();
                 scope = json!({"start":start,"endInclusive":stop,"length":length,"limit":limit});
@@ -466,13 +486,32 @@ impl Worker {
                     items.len() > cap || scope["sampleOnly"] == true && items.len() == cap;
                 Value::Array(items.iter().take(cap).map(|v| sample.value(v)).collect())
             }
-            (Resp::BulkString(bytes), "JSON.GET") => {
-                if bytes.len() > STRING {
-                    sample.truncated = true;
-                    json!({"bytes":bytes.len(),"omitted":true})
-                } else {
-                    serde_json::from_slice(bytes).map_err(|_| invalid())?
+            (Resp::BulkString(_), "GETRANGE" | "SUBSTR") if sample.truncated => {
+                sample.omitted(scope["length"].as_u64().ok_or_else(invalid)? as usize)
+            }
+            (_, "JSON.GET") => sample.json_value(&raw)?,
+            (Resp::Array(values), "JSON.MGET") => {
+                if values.len() != args.len() - 2 {
+                    return Err(invalid());
                 }
+                let mut matches = Vec::new();
+                for (key, raw) in args[1..].iter().zip(values) {
+                    matches.push(json!({"key":key,"value":sample.json_value(raw)?}));
+                }
+                Value::Array(matches)
+            }
+            (Resp::Array(values), "HMGET") => {
+                if values.len() != args.len() - 2 {
+                    return Err(invalid());
+                }
+                sample.truncated |= values.len() > ROWS;
+                let rows = args[2..]
+                    .iter()
+                    .zip(values)
+                    .take(ROWS)
+                    .map(|(field, raw)| json!({"field":field,"value":sample.value(raw)}))
+                    .collect();
+                Value::Array(rows)
             }
             (Resp::BulkString(bytes), "INFO") => {
                 sample.string(bytes, self.budget().saturating_sub(512))

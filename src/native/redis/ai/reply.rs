@@ -12,7 +12,7 @@ pub(super) fn bounded(value: Value, budget: usize) -> Value {
     if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= budget) {
         value
     } else {
-        json!({"data":null,"truncated":true,"scope":{"byteLimit":budget}})
+        json!({"data":null,"truncated":true,"scope":{"byteLimit":budget,"reason":"response_limit"}})
     }
 }
 
@@ -34,10 +34,27 @@ impl Sample {
         json!({"data":data, "scope":scope,"truncated":self.truncated,"binaryOmitted":self.binary})
     }
 
+    // A scalar prefix may have lost a credential suffix or the rest of a
+    // JSON object. Keep complete siblings, never forward a partial scalar.
+    pub fn omitted(&mut self, bytes: usize) -> Value {
+        self.truncated = true;
+        json!({"omitted":true,"bytes":bytes,"reason":"truncated_value"})
+    }
+
+    pub fn json_value(&mut self, raw: &Resp) -> ResultValue {
+        match raw {
+            Resp::Nil => Ok(Value::Null),
+            Resp::BulkString(bytes) if bytes.len() > STRING => Ok(self.omitted(bytes.len())),
+            Resp::BulkString(bytes) => serde_json::from_slice(bytes).map_err(|_| invalid()),
+            _ => Err(invalid()),
+        }
+    }
+
     pub fn string(&mut self, bytes: &[u8], limit: usize) -> Value {
-        if let Some(value) = text(bytes) {
-            self.truncated |= value.len() > limit;
-            json!(&value[..value.floor_char_boundary(limit)])
+        if bytes.len() > limit {
+            self.omitted(bytes.len())
+        } else if let Some(value) = text(bytes) {
+            json!(value)
         } else {
             self.binary = true;
             json!({"binary":true,"bytes":bytes.len()})

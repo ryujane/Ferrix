@@ -101,9 +101,40 @@ fn reply_limits_rows_bytes_and_stream_entries() {
     let rows = sample.stream(&vec![row; 21]);
     assert_eq!(rows.as_array().unwrap().len(), 20);
     assert_eq!(rows[0]["fields"]["field"], "data");
-    assert_eq!(sample.string("测试".as_bytes(), 4), "测");
+    assert_eq!(
+        sample.string("测试".as_bytes(), 4),
+        json!({"bytes":6,"omitted":true,"reason":"truncated_value"})
+    );
     assert!(sample.truncated);
     assert!(reply::bounded(rows, 256)["data"].is_null());
+}
+
+#[test]
+fn incomplete_scalars_are_omitted_without_losing_complete_siblings() {
+    let mut sample = reply::Sample::default();
+    let value = Resp::BulkString(format!("private-prefix{}", "a".repeat(4096)).into_bytes());
+    let fields = sample.fields(&[
+        Resp::BulkString(b"long".to_vec()),
+        value.clone(),
+        Resp::BulkString(b"short".to_vec()),
+        Resp::BulkString(b"visible".to_vec()),
+    ]);
+    assert_eq!(fields["long"]["reason"], "truncated_value");
+    assert_eq!(fields["short"], "visible");
+    assert!(!fields.to_string().contains("private-prefix"));
+    assert!(sample.truncated);
+    let mut sample = reply::Sample::default();
+    let strings = sample.value(&Resp::Array(vec![
+        value.clone(),
+        Resp::BulkString(vec![b'x'; 4096]),
+    ]));
+    assert_eq!(strings[0]["omitted"], true);
+    assert_eq!(strings[1].as_str().unwrap().len(), 4096);
+    assert_eq!(
+        sample.json_value(&value).unwrap()["reason"],
+        "truncated_value"
+    );
+    assert!(sample.truncated);
 }
 
 async fn request(reader: &mut BufReader<tokio::net::TcpStream>) -> Option<Vec<String>> {
@@ -152,6 +183,13 @@ async fn fixture(
                 let mut committed = false;
                 while let Some(args) = request(&mut reader).await {
                     events.lock().unwrap().push(args.clone());
+                    // STRLEN observed four bytes, but the key grew before GETRANGE.
+                    if args[0] == "GETRANGE" && args[1] == "growing" {
+                        let n = args[3].parse::<usize>().unwrap() + 1;
+                        let frame = format!("${n}\r\n{}\r\n", "x".repeat(n));
+                        reader.get_mut().write_all(frame.as_bytes()).await.unwrap();
+                        continue;
+                    }
                     let response = match args[0].as_str() {
                         "CLIENT" | "SELECT" | "WATCH" => "+OK\r\n",
                         "PING" => "+PONG\r\n",
@@ -162,6 +200,9 @@ async fn fixture(
                         "TYPE" => "+none\r\n",
                         "PTTL" => ":-2\r\n",
                         "JSON.GET" => "$5\r\n[123]\r\n",
+                        "JSON.MGET" => "*2\r\n$5\r\n[123]\r\n$-1\r\n",
+                        "STRLEN" => ":4\r\n",
+                        "SUBSTR" | "GETRANGE" if args[1] == "profile" => "$2\r\nxx\r\n",
                         "MULTI" if matches!(fault, Fault::DenyMulti) => {
                             "-NOPERM no transaction\r\n"
                         }
@@ -188,6 +229,36 @@ async fn fixture(
         }
     });
     (parent(options(port)).await, events, server)
+}
+
+#[tokio::test]
+async fn projections_keep_scope_and_never_emit_an_incomplete_string() {
+    let (session, _, server) = fixture(Fault::Json).await;
+    let agent = AgentSession::bind(&session, 0, "1").unwrap();
+    for name in ["GETRANGE", "SUBSTR"] {
+        let result = agent
+            .read(&args(&[name, "profile", "1", "2"]), 100)
+            .await
+            .unwrap();
+        assert_eq!(result["scope"]["start"], 1);
+        assert_eq!(result["scope"]["endInclusive"], 2);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["data"]["reason"], "truncated_value");
+        assert!(!result.to_string().contains("xx"));
+    }
+    let grown = agent.read(&args(&["GET", "growing"]), 100).await.unwrap();
+    assert_eq!(grown["truncated"], true);
+    assert_eq!(grown["data"]["omitted"], true);
+    let json = agent
+        .read(&args(&["JSON.MGET", "doc", "missing", "$.price"]), 100)
+        .await
+        .unwrap();
+    assert_eq!(json["scope"]["path"], "$.price");
+    assert_eq!(
+        json["data"],
+        json!([{"key":"doc","value":[123]},{"key":"missing","value":null}])
+    );
+    server.abort();
 }
 
 #[tokio::test]
@@ -474,7 +545,52 @@ async fn real_redis_isolated_db_conflict_ttl_and_samples() {
         .await
         .unwrap();
     let long = agent.read(&args(&["GET", "long"]), 100).await.unwrap();
-    assert_eq!(long["data"].as_str().unwrap().len(), 4096);
+    assert_eq!(
+        long["data"],
+        json!({"omitted":true,"bytes":4200,"reason":"truncated_value"})
+    );
+    let preview = agent.prepare(&args(&["PERSIST", "long"])).await.unwrap();
+    assert_eq!(preview.diff()["truncated"], true);
+    assert_eq!(preview.diff()["before"][0]["data"]["omitted"], true);
+    assert_eq!(preview.execute().await.unwrap()["truncated"], true);
+    let mget = agent
+        .read(&args(&["MGET", "long", "sample"]), 100)
+        .await
+        .unwrap();
+    assert_eq!(mget["data"][0]["omitted"], true);
+    assert_eq!(mget["data"][1], "a");
+    assert_eq!(mget["truncated"], true);
+    let profile = r#"{"password":"sample-private","name":"sample-visible"}"#;
+    redis::cmd("SET")
+        .arg("profile")
+        .arg(profile)
+        .query_async::<()>(&mut conn)
+        .await
+        .unwrap();
+    for name in ["GETRANGE", "SUBSTR"] {
+        let argv = args(&[name, "profile", "13", "26"]);
+        let result = agent.read(&argv, 100).await.unwrap();
+        assert_eq!(result["scope"]["length"], profile.len());
+        assert_eq!(result["truncated"], true);
+        assert!(!result.to_string().contains("sample-private"));
+    }
+    let large = format!("sample-private{}", "a".repeat(4096));
+    redis::cmd("HSET")
+        .arg("h")
+        .arg("note")
+        .arg(large)
+        .query_async::<()>(&mut conn)
+        .await
+        .unwrap();
+    let hmget = agent
+        .read(&args(&["HMGET", "h", "note", "field"]), 100)
+        .await
+        .unwrap();
+    assert_eq!(hmget["truncated"], true);
+    assert_eq!(hmget["data"][0]["field"], "note");
+    assert_eq!(hmget["data"][0]["value"]["omitted"], true);
+    assert_eq!(hmget["data"][1], json!({"field":"field","value":"value"}));
+    assert!(!hmget.to_string().contains("sample-private"));
     assert_eq!(long["truncated"], true);
     redis::cmd("SET")
         .arg("binary")

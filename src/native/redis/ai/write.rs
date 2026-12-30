@@ -198,7 +198,8 @@ impl Worker {
         }
         let before = self.snapshots(&keys, argv).await?;
         let after = plan(argv, &before, unknown);
-        let diff = json!({"argv":argv,"database":self.state.database(),"unknown":unknown,
+        let truncated = before.iter().any(|v| v["truncated"] == true);
+        let diff = json!({"truncated":truncated,"argv":argv,"database":self.state.database(),"unknown":unknown,
             "watchedKeys":keys,"before":before,"after":after,"planned":true});
         // Never truncate the exact argv/intent on the approval surface.
         if serde_json::to_vec(&diff).map_err(|_| invalid())?.len() > self.budget() {
@@ -274,6 +275,10 @@ impl Worker {
         let after = self.snapshots(&preview.keys, argv).await;
         // EXEC has already acknowledged. A failed follow-up inspection must
         // never turn into a retryable failure of the mutation.
+        sample.truncated |= preview.diff["truncated"] == true
+            || after
+                .as_ref()
+                .is_ok_and(|rows| rows.iter().any(|row| row["truncated"] == true));
         let mut result = json!({"acknowledged":true,"data":data,"before":preview.diff["before"],
             "after":after.as_ref().ok(),"inspectionFailed":after.is_err(),
             "truncated":sample.truncated,"binaryOmitted":sample.binary});
