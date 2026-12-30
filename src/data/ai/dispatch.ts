@@ -1,0 +1,454 @@
+import { signal } from "nsh";
+import type { aiClient } from "./client";
+import type {
+  AiEvent,
+  AiMessage,
+  AiModel,
+  AiPreferences,
+  AiProvider,
+  AiRequest,
+  AiScope,
+  AiSession,
+} from "./contract";
+import { checkAttachments, context, id } from "./conversation";
+import type { AiQueued, AiRun } from "./state-api";
+import type { createTargets } from "./targets";
+
+interface Host {
+  client: typeof aiClient;
+  targets: ReturnType<typeof createTargets>;
+  get(sessionId: string): AiSession | undefined;
+  update(sessionId: string, patch: Partial<AiSession>, save?: boolean): void;
+  preferences(): AiPreferences;
+  provider(s: AiSession): AiProvider | undefined;
+  model(s: AiSession): AiModel | undefined;
+  blocked(s: AiSession): boolean;
+  fail(key: string, cause?: unknown): string;
+  refreshStats(): void;
+}
+
+type Job = AiQueued & {
+  sessionId: string;
+  summary?: boolean;
+  command?: string[];
+  targetId?: string;
+};
+type Task = {
+  job: Job;
+  view: AiRun;
+  runId?: string;
+  stopped?: boolean;
+  finished?: Promise<void>;
+};
+const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 40));
+
+export function createDispatch(host: Host) {
+  const { client, targets, fail, get, update } = host;
+  const waiting = signal<Job[]>([]);
+  const active = signal<Task[]>([]);
+  const paused = new Set<string>();
+  const task = (sid: string) => active().find((t) => t.job.sessionId === sid);
+  const queue = (sid: string) => waiting().filter((j) => j.sessionId === sid);
+  const busy = (sid: string) => !!task(sid) || !!queue(sid).length;
+
+  function valid(s: AiSession, job: Job) {
+    if (host.blocked(s)) return false;
+    const model = host.model(s);
+    if (!model) {
+      fail("model");
+      return false;
+    }
+    if (
+      job.command
+        ? s.mode !== "agent"
+        : !job.summary && s.mode === "agent" && model.tools === "no"
+    ) {
+      fail("tools");
+      return false;
+    }
+    const issue = checkAttachments(job.attachments, model);
+    if (issue) {
+      fail(issue);
+      return false;
+    }
+    if (
+      !job.command &&
+      model.vision === "no" &&
+      s.messages
+        .slice(s.summaryThrough)
+        .some((m) => m.attachments?.some((a) => a.kind === "image"))
+    ) {
+      fail("vision");
+      return false;
+    }
+    if (
+      !job.summary &&
+      s.mode === "agent" &&
+      (!s.targets.length ||
+        s.targets.some(
+          (t) =>
+            (!job.command || t.id === job.targetId) &&
+            !targets.lookup(s.id, t.id),
+        ))
+    ) {
+      fail("target");
+      return false;
+    }
+    return true;
+  }
+
+  function publish(t: Task, patch: Partial<AiRun>) {
+    t.view = { ...t.view, ...patch };
+    active.set([...active()]);
+  }
+
+  function consume(t: Task, m: AiMessage, event: AiEvent): AiMessage {
+    switch (event.type) {
+      case "delta":
+        return { ...m, content: m.content + event.text };
+      case "reasoning":
+        return { ...m, reasoning: (m.reasoning ?? "") + event.text };
+      case "plan":
+        publish(t, { plan: t.view.plan + event.text });
+        break;
+      case "usage":
+        return { ...m, usage: event.usage, cost: event.cost };
+      case "tool": {
+        const tools = [...(m.tools ?? [])];
+        const index = tools.findIndex((tool) => tool.id === event.tool.id);
+        tools[index < 0 ? tools.length : index] = event.tool;
+        return { ...m, tools };
+      }
+      case "authorize":
+      case "approve":
+      case "budget":
+      case "history":
+        publish(t, { event });
+        break;
+      case "cancelled":
+        return { ...m, status: "cancelled" };
+      case "error":
+        return {
+          ...m,
+          status: "error",
+          error: event.message || fail("failed", event),
+        };
+      case "done":
+        return { ...m, status: "done" };
+    }
+    return m;
+  }
+
+  async function stream(
+    t: Task,
+    request: AiRequest,
+    reply: AiMessage,
+    visible: boolean,
+  ) {
+    const sid = request.sessionId;
+    publish(t, {
+      purpose: request.purpose,
+      startedAt: reply.createdAt,
+      plan: "",
+      event: undefined,
+    });
+    const show = (save: boolean) => {
+      const s = get(sid);
+      if (s && visible && s.messages.at(-1)?.id === reply.id)
+        update(sid, { messages: [...s.messages.slice(0, -1), reply] }, save);
+    };
+    try {
+      t.runId = await client.start(request);
+      if (t.stopped) await client.cancel(t.runId);
+      while (!t.stopped && reply.status === "streaming") {
+        const events = await client.poll(t.runId);
+        if (t.stopped) break;
+        for (const event of events) {
+          reply = consume(t, reply, event);
+          if (reply.status !== "streaming") break;
+        }
+        if (events.length) show(false);
+        if (reply.status === "streaming") await wait();
+      }
+    } catch (cause) {
+      if (t.runId) await client.cancel(t.runId).catch(() => {});
+      if (!t.stopped)
+        reply = { ...reply, status: "error", error: fail("failed", cause) };
+    } finally {
+      t.runId = undefined;
+      publish(t, { event: undefined });
+      void targets.revoke(sid, undefined, true);
+    }
+    if (t.stopped) reply = { ...reply, status: "cancelled" };
+    reply = { ...reply, durationMs: Date.now() - reply.createdAt };
+    show(true);
+    if (!visible && reply.status === "error") fail("failed");
+    return reply;
+  }
+
+  async function perform(t: Task, s: AiSession, purpose: AiRequest["purpose"]) {
+    const { job } = t;
+    const command = purpose === "command";
+    const visible = purpose === "chat" || command;
+    const agent = visible && s.mode === "agent";
+    const origin = {
+      providerId: s.providerId,
+      model: s.model,
+      providerName: host.provider(s)?.name,
+      modelName: host.model(s)?.name,
+    };
+    const reply: AiMessage = {
+      id: id(),
+      role: "assistant",
+      content: "",
+      createdAt: Date.now(),
+      status: "streaming",
+      ...origin,
+    };
+    const messages = command ? [] : s.messages.slice(s.summaryThrough);
+    if (visible) {
+      const user: AiMessage = {
+        id: id(),
+        role: "user",
+        content: job.text,
+        createdAt: reply.createdAt,
+        attachments: job.attachments,
+        ...origin,
+      };
+      if (!command) messages.push(user);
+      update(s.id, {
+        messages: command
+          ? [...s.messages, reply]
+          : [...s.messages, user, reply],
+      });
+    }
+    const result = await stream(
+      t,
+      {
+        sessionId: s.id,
+        temporary: s.temporary,
+        providerId: s.providerId,
+        model: s.model,
+        purpose,
+        mode: agent ? "agent" : "ask",
+        targets: agent
+          ? s.targets.filter((target) => !command || target.id === job.targetId)
+          : [],
+        command: command ? job.command : undefined,
+        messages,
+        summary: command ? undefined : s.summary,
+        summaryProviders: command ? undefined : s.summaryProviders,
+        instructions: s.instructions,
+        parameters: s.parameters,
+      },
+      reply,
+      visible,
+    );
+    if (result.status !== "done" || t.stopped) return false;
+    if (purpose === "summary") {
+      if (!result.content.trim()) {
+        fail("failed");
+        return false;
+      }
+      const sources = new Set([...s.summaryProviders, s.providerId]);
+      for (const m of messages) if (m.providerId) sources.add(m.providerId);
+      update(s.id, {
+        summary: result.content,
+        summaryThrough: s.messages.length,
+        summaryProviders: [...sources],
+      });
+    }
+    if (purpose === "title" && !get(s.id)?.title)
+      update(s.id, {
+        title: result.content.trim().split("\n")[0].slice(0, 120),
+      });
+    return true;
+  }
+
+  async function execute(t: Task) {
+    const job = t.job;
+    const sid = job.sessionId;
+    let s = get(sid)!;
+    let consumed = false;
+    let success = false;
+    try {
+      if (s.mode === "agent" && !job.summary) await targets.pending(s);
+      if (t.stopped || !valid(s, job)) return;
+      if (
+        s.mode === "agent" &&
+        !job.summary &&
+        s.targets.some(
+          (target) =>
+            (!job.command || target.id === job.targetId) &&
+            !targets.bound(sid, target.id),
+        )
+      ) {
+        fail("target");
+        return;
+      }
+      const prefs = host.preferences();
+      if (
+        !job.command &&
+        !job.summary &&
+        prefs.autoCompact &&
+        s.messages.length > s.summaryThrough &&
+        context(s, host.model(s), prefs.instructions, job.text, job.attachments)
+          .ratio >= 0.8
+      ) {
+        if (!(await perform(t, s, "summary")) || t.stopped) return;
+        s = get(sid)!;
+      }
+      consumed = true;
+      success = await perform(
+        t,
+        s,
+        job.command ? "command" : job.summary ? "summary" : "chat",
+      );
+      const latest = get(sid);
+      if (
+        success &&
+        !t.stopped &&
+        latest &&
+        !job.command &&
+        !job.summary &&
+        !s.messages.length &&
+        !latest.title &&
+        host.preferences().autoTitle &&
+        !queue(sid).length
+      )
+        await perform(t, latest, "title");
+    } catch (cause) {
+      fail("failed", cause);
+    } finally {
+      if (!success && !t.stopped) paused.add(sid);
+      if (!consumed && !job.command && !job.summary && get(sid) && !t.stopped)
+        waiting.set([job, ...waiting()]);
+      active.set(active().filter((entry) => entry !== t));
+      if (!s.temporary && consumed) host.refreshStats();
+      pump();
+    }
+  }
+
+  // The slot belongs to the whole turn, including any summary/title requests.
+  // Even a late start must be cancelled before its slot can be reused.
+  function pump() {
+    while (active().length < 3) {
+      const job = waiting().find(
+        (j) => !task(j.sessionId) && !paused.has(j.sessionId),
+      );
+      if (!job) break;
+      waiting.set(waiting().filter((j) => j !== job));
+      if (!get(job.sessionId)) continue;
+      const t: Task = {
+        job,
+        view: {
+          purpose: job.command ? "command" : job.summary ? "summary" : "chat",
+          startedAt: Date.now(),
+          plan: "",
+        },
+      };
+      active.set([...active(), t]);
+      t.finished = execute(t);
+    }
+  }
+
+  function submit(s: AiSession, input: Omit<Job, "sessionId" | "id">) {
+    const job: Job = { ...input, id: id(), sessionId: s.id };
+    if (!valid(s, job)) return false;
+    if ((job.summary || job.command) && (busy(s.id) || active().length >= 3)) {
+      fail("busy");
+      return false;
+    }
+    if (!queue(s.id).length) paused.delete(s.id);
+    waiting.set([...waiting(), job]);
+    pump();
+    return true;
+  }
+
+  function stop(sid: string, discard = false) {
+    paused.add(sid);
+    if (discard) waiting.set(waiting().filter((j) => j.sessionId !== sid));
+    const t = task(sid);
+    if (!t || t.stopped) return t?.finished;
+    t.stopped = true;
+    publish(t, { event: undefined });
+    if (t.runId)
+      void client.cancel(t.runId).catch((cause) => fail("failed", cause));
+    return t.finished;
+  }
+
+  function sendNow(sid: string, jobId: string) {
+    const job = queue(sid).find((j) => j.id === jobId);
+    if (!job || !valid(get(sid)!, job)) return;
+    void stop(sid);
+    paused.delete(sid);
+    waiting.set([job, ...waiting().filter((j) => j !== job)]);
+    pump();
+  }
+
+  async function decide(
+    sid: string,
+    requestId: string,
+    answer: AiScope | boolean | "resume",
+  ) {
+    const t = task(sid);
+    const event = t?.view.event;
+    if (!t?.runId || t.stopped || !event || event.requestId !== requestId)
+      return;
+    const run = t.runId;
+    try {
+      if (event.type === "approve" && typeof answer === "boolean") {
+        publish(t, { event: undefined });
+        await client.approve(run, requestId, answer);
+      } else if (event.type === "budget" && answer === "resume") {
+        publish(t, { event: undefined });
+        await client.resume(run, requestId);
+      } else if (
+        (event.type === "authorize" || event.type === "history") &&
+        typeof answer === "string" &&
+        answer !== "resume" &&
+        !(event.type === "history" && answer === "session")
+      ) {
+        publish(t, { event: undefined });
+        await client.authorize(run, requestId, answer);
+        if (
+          event.type === "authorize" &&
+          answer !== "deny" &&
+          !t.stopped &&
+          t.runId === run
+        )
+          targets.grant(sid, event.targetId, answer === "once");
+      }
+    } catch (cause) {
+      if (!t.stopped && t.runId === run) {
+        fail("failed", cause);
+        void stop(sid);
+      }
+    }
+  }
+
+  return {
+    busy,
+    submit,
+    stop,
+    sendNow,
+    decide,
+    queue,
+    running: () => active().length,
+    pending: () => active().filter((t) => t.view.event).length,
+    run: (sid: string) => task(sid)?.view,
+    editQueued(sid: string, jobId: string, text: string) {
+      if (text.trim())
+        waiting.set(
+          waiting().map((j) =>
+            j.sessionId === sid && j.id === jobId ? { ...j, text } : j,
+          ),
+        );
+    },
+    removeQueued(sid: string, jobId: string) {
+      waiting.set(
+        waiting().filter((j) => j.sessionId !== sid || j.id !== jobId),
+      );
+    },
+  };
+}

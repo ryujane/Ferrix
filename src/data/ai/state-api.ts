@@ -1,7 +1,19 @@
 import type {
-  AiAttachment, AiEvent, AiMode, AiModel, AiParameters, AiPreferences,
-  AiProvider, AiProviderInput, AiRequest, AiScope, AiSession, AiStats,
-  AiTarget, AiTestResult, AiUsage,
+  AiAttachment,
+  AiEvent,
+  AiMode,
+  AiModel,
+  AiParameters,
+  AiPreferences,
+  AiProvider,
+  AiProviderInput,
+  AiRequest,
+  AiScope,
+  AiSession,
+  AiStats,
+  AiTarget,
+  AiTestResult,
+  AiUsage,
 } from "./contract";
 import type { ConnectionHub } from "../connections/connection-state";
 import type { CredentialConfiguration } from "../credential-settings";
