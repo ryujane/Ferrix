@@ -1062,7 +1062,7 @@
         "newChat": "新建对话",
         "history": "对话历史",
         "model": "选择模型",
-        "clear": "清空对话",
+        "focusInput": "聚焦输入框",
         "stop": "停止生成",
         "send": "发送消息"
       }
@@ -1304,6 +1304,7 @@
       "options": "对话选项",
       "parameters": "参数与指令",
       "queue": "队列",
+      "focusInput": "聚焦输入框",
       "clear": "清空对话",
       "model": "切换模型",
       "export": "导出对话",

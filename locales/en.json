@@ -1062,7 +1062,7 @@
         "newChat": "New conversation",
         "history": "Conversation history",
         "model": "Choose a model",
-        "clear": "Clear conversation",
+        "focusInput": "Focus message input",
         "stop": "Stop response",
         "send": "Send message"
       }
@@ -1304,6 +1304,7 @@
       "options": "Chat options",
       "parameters": "Parameters and instructions",
       "queue": "Queue",
+      "focusInput": "Focus message input",
       "clear": "Clear chat",
       "model": "Switch model",
       "export": "Export chat",

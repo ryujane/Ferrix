@@ -59,6 +59,22 @@ test("legacy preferences restore AI defaults and reject conflicting shortcuts", 
   expect(keys).not.toContain("mod+shift+j");
 });
 
+test("AI shortcuts map Mod+L to input focus and omit clearing", () => {
+  const { aiShortcuts } = defaultPreferences;
+  expect(aiShortcuts.focusInput).toBe("mod+l");
+  expect(Object.keys(aiShortcutOptions)).not.toContain("clear");
+  const previous = parsePreferences({
+    ...defaultPreferences,
+    aiShortcuts: { clear: "mod+shift+l", send: "mod+enter" },
+  });
+  expect(previous.aiShortcuts).toEqual({ ...aiShortcuts, send: "mod+enter" });
+  const remapped = parsePreferences({
+    ...previous,
+    aiShortcuts: { ...previous.aiShortcuts, focusInput: "mod+alt+l" },
+  });
+  expect(remapped.aiShortcuts.focusInput).toBe("mod+alt+l");
+});
+
 test("explicit AI interface language overrides the operating system", () => {
   expect(interfaceLanguage("zh-CN")).toBe("zh");
   expect(interfaceLanguage("en")).toBe("en");
