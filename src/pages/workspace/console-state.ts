@@ -350,6 +350,21 @@ export function createConsoleState(state: WorkspaceState) {
     connection,
     database,
     targetDatabase,
+    // The CLI socket can have a different selected DB from the browser.
+    // Never issue SELECT, replace an existing draft or connect on insertion.
+    prepareDraft(target?: number, command?: string) {
+      if (disposed || busy() || stopping() || streaming() || monitoring()) return false;
+      if (command !== undefined && input()) return false;
+      if (target !== undefined && target !== targetDatabase()) {
+        if (connection() || opening || input()) return false;
+        restoredDatabase.set(target);
+      }
+      if (command !== undefined) {
+        historyAt = -1;
+        input.set(command);
+      }
+      return true;
+    },
     restoreDraft(command: string, database: number) {
       if (!command || privateCommand(command) || input()) return;
       restoredDatabase.set(database);

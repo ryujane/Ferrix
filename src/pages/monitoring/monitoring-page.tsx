@@ -13,6 +13,7 @@ import {
 import { Button, Input, Select } from "nsh/base";
 import { Area, Grid, Line, Pie, Plot, PlotAxis } from "nsh/base/plot";
 import { Redis, type RedisServerMetrics } from "ferrix/native";
+import { actionT, type AiContextActions } from "../../data/ai/context";
 import { Action } from "../../components/action";
 import { Dot } from "../../components/dot";
 import { Icon, type IconName } from "../../components/icon";
@@ -63,6 +64,7 @@ type MonitoringHub = {
 };
 
 export function MonitoringPage(props: {
+  context?: AiContextActions;
   hub: MonitoringHub;
   active: boolean;
   onConnections: () => void;
@@ -91,6 +93,7 @@ export function MonitoringPage(props: {
               class={`flex-1 min-w-0 min-h-0 ${props.hub.activeId() === live().id ? "flex" : "hidden"}`}
             >
               <MonitoringPanel
+                context={props.context}
                 session={live().session}
                 name={live().name}
                 endpoint={endpoints(live().configuration.config)
@@ -141,6 +144,7 @@ export function MonitoringPage(props: {
 }
 
 export function MonitoringPanel(props: {
+  context?: AiContextActions;
   session: MonitoringSession;
   name: string;
   endpoint: string;
@@ -156,6 +160,26 @@ export function MonitoringPanel(props: {
     exporting = signal(false),
     saved = signal(false),
     exportError = signal("");
+  function addSnapshot(memory: boolean, analyze: boolean) {
+    const snapshot = state.snapshot();
+    if (!snapshot) return;
+    const { fields, commands, sampledAtMs, database, scope, slowlogLength } = snapshot;
+    const metrics = fields.filter(({ name }) => memory
+      ? /^(used_memory|mem_|maxmemory|evicted_keys|expired_keys)/.test(name)
+      : !["master_host", "master_port", "tcp_port", "run_id"].includes(name));
+    props.context?.quick(memory ? "memory" : "monitoring", {
+      connection: props.name, scope, sampledAtMs, database,
+      fields: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
+      slowlogLength: memory ? undefined : slowlogLength,
+      commands: memory ? undefined : commands.slice(0, 40),
+    }, analyze ? (memory ? "memoryPrompt" : "serverPrompt") : undefined);
+  }
+  props.context?.register(() =>
+    props.context?.isCurrent(props.session) && state.snapshot() ? [
+      { id: "monitoring", label: actionT("monitoring"), add: () => addSnapshot(false, false) },
+      { id: "memory", label: actionT("memory"), add: () => addSnapshot(true, false) },
+    ] : [],
+  );
   const commandFilter = signal("");
   effect(() => {
     if (!props.active) {
@@ -300,6 +324,26 @@ export function MonitoringPanel(props: {
             onPress={() => analysisOpen.set(true)}
           />
         </View>
+        {props.context && (
+          <>
+            <Action
+              testID="monitoring-ai-server"
+              label={actionT("analyzeServer")}
+              icon="zap"
+              compact
+              disabled={!state.snapshot()}
+              onPress={() => addSnapshot(false, true)}
+            />
+            <Action
+              testID="monitoring-ai-memory"
+              label={actionT("analyzeMemory")}
+              icon="zap"
+              compact
+              disabled={!state.snapshot()}
+              onPress={() => addSnapshot(true, true)}
+            />
+          </>
+        )}
         <Action
           testID="monitoring-export"
           label={m(exporting() ? "exporting" : "export")}
@@ -437,6 +481,7 @@ export function MonitoringPanel(props: {
       </Scroll>
       <If when={analysisOpen() && props.active}>
         <AnalysisDialog
+          context={props.context}
           session={props.session}
           name={props.name}
           endpoint={props.endpoint}

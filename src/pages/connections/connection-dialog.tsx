@@ -1,5 +1,7 @@
 import { cleanup, signal, Scroll, Text, token, View } from "nsh";
 import { AlertDialog, Input, Popover, Switch } from "nsh/base";
+import { actionT, type AiContextActions } from "../../data/ai/context";
+import { IconButton } from "../../components/icon-button";
 import { Action } from "../../components/action";
 import { Icon } from "../../components/icon";
 import {
@@ -33,6 +35,7 @@ import { OrganizationFields } from "./organization-fields";
 
 export function ConnectionDialog(props: {
   hub: ConnectionHub;
+  context?: AiContextActions;
   value: SavedConnection;
   editing: boolean;
   onClose: () => void;
@@ -44,6 +47,8 @@ export function ConnectionDialog(props: {
     tab = signal("connection"),
     error = signal(""),
     test = signal(""),
+    testFailed = signal(false),
+    added = signal(false),
     sshKeyMismatch = signal(false),
     testing = signal(false),
     saving = signal(false);
@@ -61,6 +66,8 @@ export function ConnectionDialog(props: {
     draft.set({ ...draft(), ...value });
     ++revision;
     test.set("");
+    testFailed.set(false);
+    added.set(false);
     sshKeyMismatch.set(false);
     error.set("");
   };
@@ -119,6 +126,8 @@ export function ConnectionDialog(props: {
     if (testing() || saving() || !validate(false)) return;
     let current = revision;
     testing.set(true);
+    testFailed.set(false);
+    added.set(false);
     test.set(hubT("testing"));
     try {
       const approved = await confirmSshHostKey(current, recheck);
@@ -137,6 +146,7 @@ export function ConnectionDialog(props: {
         const code = (cause as { code?: string })?.code;
         sshKeyMismatch.set(code === "SSH_HOST_KEY_MISMATCH");
         test.set(safeError(cause));
+        testFailed.set(true);
       }
     } finally {
       if (!closed) testing.set(false);
@@ -146,6 +156,7 @@ export function ConnectionDialog(props: {
     if (saving() || testing() || !validate()) return;
     let current = revision;
     saving.set(true);
+    added.set(false);
     try {
       const approved = await confirmSshHostKey(current);
       if (closed || approved !== revision) return;
@@ -573,6 +584,23 @@ export function ConnectionDialog(props: {
             {test() || hubT("notTested")}
           </Text>
         </View>
+        {props.context && (testFailed() || error()) && !testing() && !saving() && (
+          <IconButton
+            testID="connection-ai-error"
+            label={actionT(added() ? "added" : "diagnose")}
+            icon={added() ? "check" : "zap"}
+            disabled={added()}
+            onPress={() => {
+              const { mode, dataTls, ssh, proxy } = draft().config;
+              const prepared = props.context?.quick("connectionError", {
+                mode, tls: dataTls.enabled, ssh: ssh.enabled, proxy: !!proxy?.enabled,
+                error: testFailed() ? test() : error(),
+              }, "connectionPrompt");
+              // Keep unsaved credentials in their dialog until explicitly dismissed.
+              added.set(!!prepared);
+            }}
+          />
+        )}
         <If when={sshKeyMismatch() && !testing() && !saving()}>
           <HubAction
             testID="connection-recheck-ssh-host"
