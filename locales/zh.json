@@ -355,6 +355,7 @@
       "formatting": "代码与格式化",
       "safety": "连接与安全",
       "shortcuts": "快捷键映射",
+      "ai": "AI 助手",
       "advanced": "配置 JSON",
       "credentials": "密钥与凭据"
     },
@@ -376,8 +377,8 @@
     "restoreTabsDescription": "重新打开上次的数据库和键标签页，并恢复尚未执行的控制台命令草稿。",
     "confirmExit": "退出时确认运行中的长命令",
     "confirmExitDescription": "关闭工作区前，确认是否结束仍在运行的长命令。",
-    "quitTitle": "仍有 Redis 操作在运行",
-    "quitDescription": "退出 Ferrix 将关闭连接并中断正在运行的命令。",
+    "quitTitle": "仍有任务在运行",
+    "quitDescription": "退出 Ferrix 会关闭连接、中断 Redis 命令并停止 AI 任务。",
     "quitConfirm": "退出 Ferrix",
     "workspaceHistoryError": "无法读取或保存工作区恢复记录。",
     "safetyBadge": "安全",
@@ -441,9 +442,11 @@
     "invalidFontSize": "字号必须为 11–18 之间的整数。",
     "invalidUiFontScale": "整体字号缩放必须为 90%、100%、110%、120% 或 125%。",
     "invalidScanCount": "SCAN 数量必须为 100–10,000 之间的整数。",
+    "invalidAiShortcut": "请选择列表中的 AI 助手快捷键。",
     "invalidKeyTabMode": "键详情打开方式必须为 'new' 或 'replace'。",
     "invalidFormatter": "格式必须为 auto、json、raw 或 hex。",
     "invalidBoolean": "开关值必须为 true 或 false。",
+    "toggleConsole": "切换工作区控制台",
     "openSettings": "打开首选项"
   },
   "updates": {
@@ -475,7 +478,7 @@
     "downloadFailed": "下载失败，已在浏览器打开更新链接。",
     "downloadAndOpenFailed": "下载失败，且无法打开更新链接。",
     "openFailed": "无法打开更新链接，请重试。",
-    "restartDescription": "安装更新需要重启 Ferrix，正在运行的 Redis 命令会中断。"
+    "restartDescription": "安装更新会重启 Ferrix、中断 Redis 命令并停止 AI 任务。"
   },
   "help": {
     "title": "帮助与关于",
@@ -1044,5 +1047,35 @@
     "arguments": "命令参数",
     "snapshotHint": "此处展示最近一次查询结果，可点击“查询 / 刷新”获取最新记录。",
     "unavailable": "慢日志未能加载，可点击“查询 / 刷新”重试。"
+  },
+  "ai": {
+    "shell": {
+      "running": "%{count} 项运行中",
+      "pending": "%{count} 项待确认",
+      "resize": "调整 AI 助手面板宽度",
+      "widthError": "无法读取或保存 AI 面板宽度。",
+      "description": "配置服务商、模型和系统指令，查看用量统计。",
+      "keywords": "API Key 密钥 代理 请求头 接口 令牌 价格 历史 隐私 脱敏 模板 工具 智能体 大模型 Ask Agent OpenAI Anthropic Claude DeepSeek Gemini Ollama",
+      "shortcutScope": "可在任意页面切换面板。其余 AI 快捷键仅在面板聚焦时生效。Shift+Enter 换行。",
+      "shortcuts": {
+        "toggle": "展开或收起 AI 助手",
+        "newChat": "新建对话",
+        "history": "对话历史",
+        "model": "选择模型",
+        "clear": "清空对话",
+        "stop": "停止生成",
+        "send": "发送消息"
+      }
+    },
+    "state": {
+      "model": "请选择可用模型",
+      "locked": "请先解锁凭据",
+      "target": "请重新连接并绑定 Redis 目标",
+      "busy": "请先停止任务并清空队列",
+      "attachments": "附件超限或格式不支持",
+      "vision": "此模型不支持图片",
+      "tools": "请选择 Agent 和支持工具的模型",
+      "failed": "AI 操作失败"
+    }
   }
 }

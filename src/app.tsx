@@ -1,9 +1,13 @@
-import { cleanup, effect, keymap, platform, signal, Text, View } from "nsh";
+import { cleanup, effect, keymap, platform, signal, Text, untracked, View } from "nsh";
 import { createNavStack, NavPage, NavStack } from "nsh/base";
 import { Application as DesktopApplication, currentWindow, isAvailable } from "nsh/desktop";
+import { AiDock, createAiDock } from "./ai-dock";
+import { createAiContext } from "./data/ai/context";
+import { createAiState } from "./data/ai/state";
+import { AiPanel } from "./pages/ai/panel";
 import { TitleBar } from "./components/title-bar";
 import { Nav, type NavigationId } from "./components/nav";
-import { createLanguageSettings, t } from "./i18n";
+import { createLanguageSettings, interfaceLanguage, t } from "./i18n";
 import { createPreferences } from "./data/preferences";
 import { createAppUpdates } from "./data/app-updates";
 import { createWorkspaceHistory } from "./data/workspace-history";
@@ -45,6 +49,43 @@ function Application() {
   const pubsubVisited = signal(false);
   const monitoringVisited = signal(false);
   const keyTarget = signal<WorkspaceKeyTarget>();
+  const aiSettingsRequested = signal(false);
+  const dock = createAiDock(
+    () => preferences.value().aiShortcuts.toggle,
+    () => toast.error(t("ai.shell.widthError")),
+  );
+  const ai = createAiState({
+    hub: connections,
+    credentials,
+    language: () => interfaceLanguage(language.preference()),
+    openPanel: dock.open,
+  });
+  const context = createAiContext({
+    ai,
+    hub: connections,
+    openKey,
+    openConsole: () => {
+      if (dock.layout().overlay) dock.close();
+      navigate("console");
+    },
+    error: (message) => toast.error(message),
+  });
+  effect(() => {
+    if (dock.visible() && !ai.loading()) untracked(() => ai.ensure());
+  });
+  function openKey(connectionId: string, database: number, key: Uint8Array) {
+    const live = connections.live().find((item) => item.id === connectionId);
+    if (!live || live.session.getInfo().closed) return;
+    connections.activeId.set(connectionId);
+    keyTarget.set({ session: live.session, database, key });
+    if (dock.layout().overlay) dock.close();
+    navigate("keys");
+  }
+  function openAiSettings() {
+    dock.close();
+    aiSettingsRequested.set(true);
+    navigate("settings");
+  }
   const quitConfirm = signal<"quit" | "update">();
   const page = () => navigation.routes()[0];
   function navigate(next: NavigationId) {
@@ -94,14 +135,19 @@ function Application() {
     operations.add(running);
     return () => { operations.delete(running); };
   }
+  registerOperation(() => ai.running() > 0 || ai.pending() > 0);
   let quitting = false;
+  async function flush() {
+    // An update can fail to install. Flush again on the next quit attempt.
+    await Promise.allSettled([history.flush(), ai.shutdown(), dock.flush()]);
+  }
   const needsExitConfirmation = () =>
     preferences.value().confirmExit && [...operations].some((running) => running());
   function quit() {
     if (quitting) return;
     quitting = true;
     quitConfirm.set(undefined);
-    void history.flush().finally(() => DesktopApplication.quit());
+    void flush().finally(() => DesktopApplication.quit());
   }
   function cancelQuit() {
     quitConfirm.set(undefined);
@@ -110,7 +156,7 @@ function Application() {
   function acceptQuit() {
     const reason = quitConfirm();
     quitConfirm.set(undefined);
-    if (reason === "update") void updates.install(history.flush);
+    if (reason === "update") void updates.install(flush);
     else if (reason === "quit") quit();
   }
   function requestQuit() {
@@ -124,7 +170,7 @@ function Application() {
   function requestUpdateInstall() {
     if (quitting || quitConfirm()) return;
     if (needsExitConfirmation()) quitConfirm.set("update");
-    else void updates.install(history.flush);
+    else void updates.install(flush);
   }
   if (isAvailable) {
     cleanup(DesktopApplication.on("quitRequest", requestQuit));
@@ -136,17 +182,24 @@ function Application() {
       cleanup(window.on("closePress", requestQuit));
       cleanup(() => window.set({ closeOnPress: true }));
     }
-    cleanup(DesktopApplication.on("quit", history.flush));
+    cleanup(DesktopApplication.on("quit", () => {
+      if (!quitting) return flush();
+    }));
   }
   keymap.bind("mod+,", () => navigate("settings"));
   return (
     <View class="flex-1 bg-chrome font-sans text-(--text-size-14)">
       <TitleBar
+        aiOpen={dock.visible()}
+        aiRunning={ai.running()}
+        aiPending={ai.pending()}
+        aiShortcut={preferences.value().aiShortcuts.toggle}
+        onToggleAi={dock.toggle}
         onThemeChange={(theme) => {
           void preferences.setTheme(theme);
         }}
       />
-      <View class="flex-1 min-h-0 flex-row">
+      <View class="relative flex-1 min-h-0 flex-row">
         <Nav selected={page()} onSelect={navigate} />
         <View
           testID="main-content"
@@ -156,6 +209,8 @@ function Application() {
             class={`flex-1 min-w-0 min-h-0 ${page() === "keys" || page() === "console" ? "flex" : "hidden"}`}
           >
             <ConnectedWorkspace
+              context={context}
+              shortcutsEnabled={!dock.focused()}
               hub={connections}
               preferences={preferences.value}
               preferencesReady={() => !preferences.loading()}
@@ -180,7 +235,7 @@ function Application() {
             >
               <PubSubPage
                 hub={connections}
-                active={page() === "pubsub"}
+                active={page() === "pubsub" && !dock.focused()}
                 onConnections={() => navigate("connections")}
               />
             </View>
@@ -190,18 +245,11 @@ function Application() {
               class={`flex-1 min-w-0 min-h-0 ${page() === "overview" ? "flex" : "hidden"}`}
             >
               <MonitoringPage
+                context={context}
                 hub={connections}
                 active={page() === "overview"}
                 onConnections={() => navigate("connections")}
-                onOpenKey={(connectionId, database, key) => {
-                  const live = connections
-                    .live()
-                    .find((item) => item.id === connectionId);
-                  if (!live || live.session.getInfo().closed) return;
-                  connections.activeId.set(connectionId);
-                  keyTarget.set({ session: live.session, database, key });
-                  navigate("keys");
-                }}
+                onOpenKey={openKey}
               />
             </View>
           )}
@@ -219,6 +267,8 @@ function Application() {
               >
                 {route === "connections" ? (
                   <ConnectionHubPage
+                    context={context}
+                    shortcutsEnabled={!dock.focused()}
                     hub={connections}
                     onOpenWorkspace={() => navigate("keys")}
                   />
@@ -227,6 +277,10 @@ function Application() {
                   route === "pubsub" ||
                   route === "overview" ? null : route === "settings" ? (
                   <SettingsPage
+                    ai={ai}
+                    openAi={aiSettingsRequested()}
+                    onAiOpened={() => aiSettingsRequested.set(false)}
+                    shortcutsEnabled={!dock.focused()}
                     preferences={preferences}
                     language={language}
                     credentials={credentials}
@@ -242,6 +296,19 @@ function Application() {
             )}
           </NavStack>
         </View>
+        <AiDock dock={dock}>
+          <AiPanel
+            ai={ai}
+            context={context}
+            visible={dock.visible()}
+            shortcuts={preferences.value().aiShortcuts}
+            onClose={dock.close}
+            onSettings={openAiSettings}
+            onOpenKey={context.onOpenKey}
+            onInsertCommand={context.onInsertCommand}
+            onOpenConsole={context.onOpenConsole}
+          />
+        </AiDock>
       </View>
       <If when={updates.promptOpen() && !quitConfirm()}>
         <UpdatePrompt updates={updates} />
