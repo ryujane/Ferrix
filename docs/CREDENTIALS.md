@@ -40,9 +40,10 @@ provider URLs, header names, proxy settings and model options. Keep secrets
 out of these visible fields, instructions and templates.
 
 Ferrix does not display saved values when editing a provider. Leave an existing
-secret unchanged to retain it, replace it or explicitly clear it. Check the
-destination before entering fresh credentials after an endpoint change.
-Copying a provider and exporting AI settings both omit its secrets. Check
+secret unchanged to retain it, replace it or explicitly clear it. When prompted
+to confirm a new destination, re-enter any credentials needed there. Saving
+removes the old values. Copying a provider and exporting AI settings both
+omit its secrets and custom headers. Check
 imported endpoints and proxies before supplying credentials and enabling them.
 
 Locking KeePass leaves provider metadata and saved history readable. Requests

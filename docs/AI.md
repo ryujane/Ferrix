@@ -22,10 +22,9 @@ work, read [What Ferrix saves](#what-ferrix-saves) before entering any data.
 3. Choose Bearer, `x-api-key` or no authentication. Enter any required API key
    and custom headers in their own fields. For a local endpoint without a key,
    select no authentication. Check the proxy and timeout before testing.
-4. Add the model by ID or fetch the provider's model list. Use manual entry if
-   a custom route has no discoverable model list. Enable the provider and model,
-   save and select the model in the panel. Testing and fetching models contact
-   the configured endpoint.
+4. Enter a model ID or use **Discover** to request the provider's model list.
+   **Test** sends a sample prompt and may incur charges. Enable the provider
+   and model, save and select the model in the panel.
 5. Try **Ask** with “What does a TTL of -1 mean?” No Redis connection is
    required. For **Agent**, choose a model that supports tool calls.
 
@@ -35,11 +34,28 @@ work, read [What Ferrix saves](#what-ferrix-saves) before entering any data.
 | OpenAI Responses | `https://example.com/v1/responses` |
 | Anthropic Messages | `https://example.com/v1/messages` |
 
-The URLs illustrate the paths only. Use your provider's host and API version.
-Check model capabilities before attaching images or enabling reasoning. Model
-options can override global defaults and conversation options take precedence
-over model settings. Usage and estimated costs depend on token counts reported
-by the provider and the prices you enter per million tokens.
+With **Base URL**, a bare host uses `/v1` before the protocol path. Include
+any other API prefix in the base URL. **Full URL** sends tests and chats to
+the exact path you enter. If it lacks the protocol's usual suffix, Ferrix
+cannot infer a safe `/models` endpoint. Add the model by ID in that case.
+
+### Model parameters
+
+Conversation settings take priority over model settings, which override global
+defaults. Check inherited values when troubleshooting an incompatible request.
+Enable reasoning only for a supported model with **Reasoning** set to **Auto**
+or **Yes**. For Anthropic Messages, leave **Temperature** and **Top P** blank
+when thinking is enabled and choose one of the following options.
+
+- For a manual budget, set **Thinking tokens** to at least 1,024 and less than
+  **Max output tokens**. Leave **Reasoning effort** unset at every level.
+  **None** explicitly disables thinking and conflicts with a manual budget.
+- For adaptive thinking, leave **Thinking tokens** blank and select **Low**,
+  **Medium**, **High** or **Maximum** for **Reasoning effort**.
+
+**Thinking tokens** applies only to Anthropic Messages. Leave it blank for
+both OpenAI protocols. Usage and estimated costs depend on token counts
+reported by the provider and the USD prices you enter per million tokens.
 
 ## Use the panel
 
@@ -114,11 +130,14 @@ the Console leaves it in the input for you to edit. Commands you run there follo
 - **Temporary conversations** stay in memory. Start one before entering data
   you want to keep out of local history. The provider still receives requests
   and may retain them. Files you export or copies you make are separate.
-- **History** can be cleared. Delete an individual conversation or clear the
-  history to remove saved conversations. Deleting a provider leaves history
-  intact. Usage statistics have a separate reset. Ferrix has no independent
+- **History** can be cleared. Delete one conversation or clear all history.
+  Under **Preferences**, a retention of zero keeps history indefinitely.
+  A shorter retention can delete older conversations, including pinned ones,
+  based on their last update. Deleting a provider leaves history intact.
+  Usage statistics have a separate reset. Ferrix has no independent
   audit log. Clearing local history cannot erase backups or provider records.
 - **Provider secrets** use the shared [credential vault](CREDENTIALS.md#ai-provider-credentials).
   Configuration exports exclude credentials, vault references, conversation
   history and grants. Review instructions and templates before sharing an
-  export. Imported providers start disabled and need their own credentials.
+  export. Imports create disabled providers with new IDs and can change
+  preferences and instructions. Local history retention stays unchanged.
