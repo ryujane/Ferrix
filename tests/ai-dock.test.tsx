@@ -1,17 +1,20 @@
 import { expect, open, test } from "nsh/test";
-import { aiDockLayout } from "./ai-dock";
-import { interfaceLanguage } from "./i18n";
+import theme from "../theme.json";
+import { aiDockLayout } from "../src/ai-dock";
+import { interfaceLanguage } from "../src/i18n";
 import {
   aiShortcutOptions,
   defaultPreferences,
   parsePreferences,
-} from "./data/preferences";
+} from "../src/data/preferences";
 
 const options = { width: 1200, height: 680, platform: "macos" as const };
 
 test("AI dock pushes content, retains the draft and saves the resized width", async () => {
   const app = await open("./ai-dock.fixture.tsx", options);
   expect(app.layout("workspace")?.width).toBe(1200);
+  expect(app.accessibility("ai-toggle")?.label).toContain("AI assistant");
+  expect(app.viewStyle("title-bar")?.backgroundColor).toBe(theme.cssVars.dark.chrome + "ff");
   expect(app.count("ai-running")).toBe(1);
   expect(app.count("ai-pending")).toBe(1);
   await app.press("ai-toggle");
