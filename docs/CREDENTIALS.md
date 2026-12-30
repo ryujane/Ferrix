@@ -15,8 +15,8 @@ from the general Preferences Save & apply, cancel, reset and JSON export.
   with AES-256 outer encryption, protected entry fields and Argon2id (64 MiB,
   three iterations, two lanes). It can be read by independent KeePass readers.
 
-The selected provider is persisted in `credential_settings` in
-`${dataDir}/app.sqlite3`, schema version 3. Connection metadata remains
+The selected credential backend is persisted in `credential_settings` in
+`${dataDir}/app.sqlite3`. Connection metadata remains
 in the application SQLite database alongside opaque references. The KeePass
 master password stays in zeroed native process memory while unlocked. The UI
 clears password inputs when an action finishes or its view closes.
@@ -30,6 +30,26 @@ part of this implementation.
 The Rust `keepass` dependency's KDBX writer is currently marked experimental
 upstream. Generated KDBX 4.1 files are verified with the independent PyKeePass
 reader, including protected credential contents and encryption/KDF identifiers.
+
+## AI provider credentials
+
+[AI assistant](AI.md) providers share the credential backend selected for
+Redis connections. API keys, custom header values and AI proxy passwords go
+into the vault. The application database holds opaque credential references,
+provider URLs, header names, proxy settings and model options. Keep secrets
+out of these visible fields, instructions and templates.
+
+Ferrix does not display saved values when editing a provider. Leave an existing
+secret unchanged to retain it, replace it or explicitly clear it. Check the
+destination before entering fresh credentials after an endpoint change.
+Copying a provider and exporting AI settings both omit its secrets. Check
+imported endpoints and proxies before supplying credentials and enabling them.
+
+Locking KeePass leaves provider metadata and saved history readable. Requests
+that need stored secrets require an unlocked vault. A provider without any
+stored secrets can still be used. The vault does **not** encrypt
+[conversation history](AI.md#what-ferrix-saves). Treat `app.sqlite3`, its
+backups and conversation exports as sensitive even after locking the vault.
 
 ## Unlocking and password changes
 
@@ -59,7 +79,7 @@ record is written and verified before the connection reference is switched.
 Legacy cleanup is retried during a later save. Older Ferrix builds cannot open
 the upgraded references.
 
-Switching copies all referenced credentials to the target, persists them and
+Switching copies referenced Redis and AI credentials to the target, persists them and
 reads them back, then publishes the new provider in a SQLite transaction with
 an expected revision. Source credentials are retired after commit. If either
 store or the SQL transaction fails before commit, the original provider and
@@ -85,6 +105,7 @@ earlier plaintext migration are outside the live-database cleanup.
 - `src/native/credential_backends.rs`: provider selection.
 - `src/native/app_store.rs`: application SQLite lifecycle, schema migration,
   credential settings and credential migration.
+- `src/native/app_store/ai.rs` handles AI provider metadata and secret references.
 - `src/data/credential-settings.ts` and `src/pages/settings/credential-settings-section.tsx`:
   reactive settings and the native settings section.
 
