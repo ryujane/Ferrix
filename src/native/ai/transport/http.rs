@@ -171,23 +171,52 @@ pub(crate) fn validate_provider(p: &AiProvider) -> Result<(), JsError> {
     Ok(())
 }
 
-/// Check actual vault values too, including arbitrary keys without a known
-/// provider prefix. Short values must match an entire segment (e.g. a proxy
-/// password of "a" must not reject every hostname containing that letter).
+/// Check the spelling that will be persisted, before URL normalization.
+/// The vault also calls this with the old material on destination changes.
 pub(crate) fn validate_credentials(p: &AiProvider, secret: &AiSecret) -> Result<(), JsError> {
     let address = p.base_url.split_once("://").ok_or_else(invalid)?.1;
-    for value in secret
+    // Match the endpoint policy even when called independently. This rejects
+    // mixed and nested percent escapes without guessing how a gateway decodes.
+    if address.contains('%') {
+        return Err(invalid());
+    }
+    let (authority, path) = address.split_at(address.find('/').unwrap_or(address.len()));
+    let path = path.trim_end_matches('/');
+    let host = authority.split(':').next().unwrap_or_default();
+    let domain = !authority.starts_with('[') && host.parse::<Ipv4Addr>().is_err();
+    let embedded = |value: &str, proxy: bool| {
+        if value.is_empty() {
+            return false;
+        }
+        if value.contains(['/', ':']) {
+            return address.contains(value);
+        }
+        // Do not substring-match numeric ports or IP literals. A one-letter
+        // proxy password should not disable every DNS name with that letter.
+        let in_domain = domain
+            && if proxy && value.len() == 1 {
+                host.split('.').any(|label| label == value)
+            } else {
+                host.contains(value)
+            };
+        let custom_path = if proxy {
+            path.strip_suffix("/v1").unwrap_or(path)
+        } else {
+            path
+        };
+        in_domain || authority.split(':').any(|part| part == value) || custom_path.contains(value)
+    };
+    if secret
         .api_key
         .iter()
-        .chain(secret.proxy_password.iter())
         .chain(secret.headers.iter().flat_map(|headers| headers.values()))
+        .any(|value| embedded(value, false))
+        || secret
+            .proxy_password
+            .as_deref()
+            .is_some_and(|value| embedded(value, true))
     {
-        if !value.is_empty()
-            && (value.len() >= 8 && address.contains(value)
-                || address.split(['/', ':']).any(|part| part == value))
-        {
-            return Err(invalid());
-        }
+        return Err(invalid());
     }
     Ok(())
 }
