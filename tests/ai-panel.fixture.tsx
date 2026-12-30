@@ -2,6 +2,8 @@ import { mount, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { setLocale } from "nsh/i18n";
 import { ToastProvider } from "../src/components/toast";
+import { aiClient } from "../src/data/ai/client";
+import type { AiAttachment } from "../src/data/ai/contract";
 import type { AiState } from "../src/data/ai/state";
 import type { AiContextActions } from "../src/data/ai/context";
 import { AiPanel } from "../src/pages/ai/panel";
@@ -10,6 +12,19 @@ import { AiPanel } from "../src/pages/ai/panel";
 // and session changes independently of the composer's text.
 function Fixture() {
   setLocale("en");
+  const attachments = signal<AiAttachment[]>([]);
+  // Keep native paste events real, without reading the synthetic URI.
+  aiClient.readAttachment = async (uri) => {
+    if (uri.endsWith("/missing.csv")) throw new Error("Cannot read file");
+    return {
+      id: "csv",
+      name: "sample.csv",
+      mimeType: "text/plain",
+      kind: "text",
+      data: "a,b",
+      size: 3,
+    };
+  };
   const draft = signal(""),
     sends = signal(0),
     clears = signal(0),
@@ -45,7 +60,13 @@ function Fixture() {
         : [],
     model: () => model,
     setModel: (id: string) => provider.set(id),
-    attachments: () => [],
+    attachments,
+    attach: (file: AiAttachment) => {
+      attachments.set([...attachments(), file]);
+      return true;
+    },
+    detach: (id: string) =>
+      attachments.set(attachments().filter((file) => file.id !== id)),
     context: () => ({ tokens: 1, limit: 100, ratio: 0.01 }),
     preferences: () => ({
       templates: [{ id: "example", name: "sample", content: "sample prompt" }],

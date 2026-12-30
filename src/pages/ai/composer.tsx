@@ -296,7 +296,18 @@ export function Composer(props: {
             composing.set(e.composing);
             props.onCompose(e.composing);
           }}
-          onPaste={(event) => pasteAttachments(ai, event)}
+          pasteBehavior="report"
+          onPaste={(event) => {
+            // AppKit otherwise inserts file paths even when event.text is empty.
+            // A file's alternate text must stay out of the draft on failure too.
+            if (
+              event.uris.length ||
+              event.files.length ||
+              event.tooLarge.length
+            )
+              void pasteAttachments(ai, event);
+            else if (event.text) input()?.insertText(event.text);
+          }}
           pasteMaxSize={pasteMaxSize}
           autoCorrect={false}
           autoCapitalize="none"
