@@ -95,6 +95,28 @@ export interface AiPreferences {
   redactKeys: string[];
 }
 
+// Initial UI values while storage loads. Keep in sync with AiPreferences::default.
+export const defaultAiPreferences: AiPreferences = {
+  providerId: "",
+  model: "",
+  language: "auto",
+  instructions: "",
+  templates: [],
+  parameters: {},
+  autoTitle: true,
+  autoCompact: true,
+  historyDays: 0,
+  budget: {
+    maxTools: 20,
+    maxBytes: 32 * 1024,
+    scanCount: 100,
+    toolTimeoutMs: 10_000,
+    timeoutMs: 180_000,
+  },
+  redactFields: [],
+  redactKeys: [],
+};
+
 export interface AiUsage {
   inputTokens: number;
   outputTokens: number;
@@ -141,6 +163,7 @@ export interface AiTool {
   targetId: string;
   name: string;
   command: string;
+  key?: string;
   status: "pending" | "running" | "done" | "error" | "denied" | "unknown";
   result?: string;
   before?: string;
@@ -163,6 +186,7 @@ export interface AiMessage {
   tools?: AiTool[];
   usage?: AiUsage;
   cost?: number;
+  durationMs?: number;
   status?: "streaming" | "done" | "cancelled" | "error";
   error?: string;
 }
@@ -181,9 +205,11 @@ export interface AiSession {
   messages: AiMessage[];
   draft: string;
   summary: string;
-  summaryThrough?: number;
-  instructions?: string;
-  parameters?: AiParameters;
+  summaryThrough: number;
+  summaryProviders: string[];
+  draftAttachments: AiAttachment[];
+  instructions: string;
+  parameters: AiParameters;
 }
 
 export interface AiSnapshot {
@@ -198,11 +224,13 @@ export interface AiRequest {
   providerId: string;
   model: string;
   mode: AiMode;
-  purpose: "chat" | "title" | "summary";
+  purpose: "chat" | "title" | "summary" | "command";
+  command?: string[];
   temporary: boolean;
   targets: AiTarget[];
   messages: AiMessage[];
   summary?: string;
+  summaryProviders?: string[];
   instructions?: string;
   parameters?: AiParameters;
 }
