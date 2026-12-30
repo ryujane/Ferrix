@@ -473,3 +473,211 @@ fn endpoint_cannot_contain_current_or_replaced_credentials() {
         no_marker(&path, marker);
     }
 }
+
+#[test]
+fn lock_stops_pending_ai_work_before_waiting_for_storage() {
+    use crate::native::{CredentialSettings, ai::engine::AiChat};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let mut sys = System::default();
+    sys.data_dir = Some(dir.path().to_owned());
+    let password = "synthetic-master";
+    drop(
+        KeePassVault::create_or_unlock(dir.path(), password.into(), Some(password.into())).unwrap(),
+    );
+    open_metadata(&path)
+        .unwrap()
+        .execute("UPDATE credential_settings SET provider='keepass'", [])
+        .unwrap();
+    let busy = data_lock(&path).unwrap();
+    // Wait for cross-provider consent. This run cannot access any endpoint.
+    let request = AiRequest {
+        session_id: "vault-lock".into(),
+        provider_id: "vault-next".into(),
+        model: "model".into(),
+        mode: "ask".into(),
+        purpose: "chat".into(),
+        messages: vec![AiMessage {
+            role: "user".into(),
+            provider_id: Some("vault-previous".into()),
+            content: "fixture".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let run = AiChat::start(encode(&request).unwrap(), sys.clone()).unwrap();
+    let _lock_task = CredentialSettings::lock(sys).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = AiChat::poll(run.clone()).unwrap();
+        if events.contains(r#""type":"cancelled""#) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "AI cancellation waited on app.lock"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(keepass_vault::is_unlocked(dir.path()));
+    drop(busy);
+    while keepass_vault::is_unlocked(dir.path()) {
+        assert!(
+            Instant::now() < deadline,
+            "lock worker did not clear cached key"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Wait for the status read before tearing down the isolated directory.
+    drop(data_lock(&path).unwrap());
+}
+
+#[test]
+fn locked_history_is_readable_and_deletable_without_affecting_stats_or_providers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let mut db = open_metadata(&path).unwrap();
+    let native = TestVault::default();
+    save(&mut db, sample(), &native).unwrap();
+    let mut pinned = conversation();
+    pinned.id = "pinned".into();
+    pinned.pinned = true;
+    pinned.title = "searchable-title".into();
+    save_session(&db, pinned.clone()).unwrap();
+    save_session(&db, conversation()).unwrap();
+    record_usage(
+        &path,
+        AiStats {
+            provider_id: "provider-a".into(),
+            model: "model".into(),
+            requests: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Even an unavailable KDBX file cannot block metadata or history operations.
+    db.execute("UPDATE credential_settings SET provider='keepass'", [])
+        .unwrap();
+    let before = read(&db);
+    assert_eq!(before.sessions.len(), 2);
+    assert!(
+        before
+            .sessions
+            .iter()
+            .any(|s| s.title.contains("searchable"))
+    );
+    assert_eq!(before.stats.len(), 3);
+    assert!(before.providers[0].has_api_key);
+    delete_history(&db, Some("chat")).unwrap();
+    assert_eq!(read(&db).sessions, vec![pinned]);
+    delete_history(&db, None).unwrap();
+    drop(db);
+    let after = read(&open_metadata(&path).unwrap());
+    assert!(after.sessions.is_empty());
+    assert_eq!(after.stats, before.stats);
+    assert_eq!(after.providers, before.providers);
+    for marker in ["searchable-title", "saved-summary", "saved-attachment"] {
+        no_marker(&path, marker);
+    }
+}
+
+#[tokio::test]
+async fn locked_requests_block_each_secret_kind_but_allow_keyless_loopback() {
+    use crate::native::ai::transport;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let mut db = open_metadata(&path).unwrap();
+    let native = TestVault::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut local = sample();
+    local.provider.id = "keyless".into();
+    local.provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+    local.provider.auth = "none".into();
+    local.provider.headers.clear();
+    local.provider.proxy = AiProxy {
+        kind: "direct".into(),
+        ..Default::default()
+    };
+    local.secret = None;
+    providers::save(&path, &mut db, local.clone()).unwrap();
+    for kind in ["api", "header", "proxy"] {
+        let mut input = local.clone();
+        input.provider.id = kind.into();
+        let mut secret = AiSecret::default();
+        match kind {
+            "api" => {
+                input.provider.auth = "bearer".into();
+                secret.api_key = Some("synthetic-key".into());
+            }
+            "header" => {
+                input.provider.headers.push("X-Project".into());
+                secret.headers = Some(HashMap::from([(
+                    "X-Project".into(),
+                    "synthetic-header".into(),
+                )]));
+            }
+            _ => {
+                input.provider.proxy = sample().provider.proxy;
+                secret.proxy_password = Some("synthetic-password".into());
+            }
+        }
+        input.secret = Some(secret);
+        save(&mut db, input, &native).unwrap();
+    }
+    db.execute("UPDATE credential_settings SET provider='keepass'", [])
+        .unwrap();
+    for p in read(&db)
+        .providers
+        .into_iter()
+        .filter(|p| p.id != "keyless")
+    {
+        let result = resolve_provider(&path, &p.id);
+        assert_eq!(result.err().unwrap().code(), Some("KEEPASS_LOCKED"));
+        let draft = AiProviderInput {
+            provider: p,
+            secret: None,
+        };
+        assert_eq!(
+            resolve_input(&path, draft).err().unwrap().code(),
+            Some("KEEPASS_LOCKED")
+        );
+    }
+    let mut new_secret = local.clone();
+    new_secret.provider.auth = "bearer".into();
+    let mut secret = AiSecret::default();
+    secret.api_key = Some("synthetic-new-key".into());
+    new_secret.secret = Some(secret);
+    assert_eq!(
+        resolve_input(&path, new_secret).err().unwrap().code(),
+        Some("KEEPASS_LOCKED")
+    );
+    let keyless = resolve_provider(&path, "keyless").unwrap();
+    assert!(keyless.secret == AiSecret::default());
+    let preview = resolve_input(&path, local).unwrap();
+    let serve = async {
+        let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+        loop {
+            let mut line = String::new();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            assert!(!line.to_lowercase().contains("authorization:"));
+            assert!(!line.to_lowercase().contains("x-project:"));
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let body = r#"{"data":[{"id":"local-model"}]}"#;
+        stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    };
+    let cancel = CancellationToken::new();
+    let (_, models) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(serve, transport::list_models(&preview, &cancel))
+    })
+    .await
+    .unwrap();
+    assert_eq!(models.unwrap(), ["local-model"]);
+}
