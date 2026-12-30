@@ -14,6 +14,9 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
+pub(crate) mod ai;
+pub(super) const SCHEMA_VERSION: u32 = 4;
+
 const FILE_NAME: &str = "app.sqlite3";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -176,7 +179,7 @@ fn open_database(path: &Path, migration_vault: Option<&dyn Vault>) -> Result<Con
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(store_error)?;
-    if version > 3 {
+    if version > SCHEMA_VERSION {
         return Err(failure(
             "STORE_VERSION",
             "This application database requires a newer Ferrix",
@@ -190,7 +193,8 @@ fn open_database(path: &Path, migration_vault: Option<&dyn Vault>) -> Result<Con
             .map_err(store_error)?;
         tx.execute_batch(ORGANIZATION_SCHEMA).map_err(store_error)?;
         tx.execute_batch(CREDENTIAL_SCHEMA).map_err(store_error)?;
-        tx.execute_batch("PRAGMA user_version=3;")
+        tx.execute_batch(ai::SCHEMA).map_err(store_error)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
     } else if version == 1 {
@@ -206,6 +210,8 @@ fn open_database(path: &Path, migration_vault: Option<&dyn Vault>) -> Result<Con
                 .map_err(store_error)?;
         }
         tx.execute_batch(CREDENTIAL_SCHEMA).map_err(store_error)?;
+        // Metadata-only reads must leave the v1 plaintext migration pending.
+        tx.execute_batch(ai::SCHEMA).map_err(store_error)?;
         tx.commit().map_err(store_error)?;
         if let Some(vault) = migration_vault {
             let document = snapshot(&db)?;
@@ -218,7 +224,17 @@ fn open_database(path: &Path, migration_vault: Option<&dyn Vault>) -> Result<Con
             .map_err(store_error)?;
         tx.execute_batch("CREATE TABLE credential_gc_v3 (reference TEXT NOT NULL, not_before INTEGER NOT NULL, provider TEXT NOT NULL DEFAULT 'native', PRIMARY KEY(reference,provider)); INSERT INTO credential_gc_v3(reference,not_before) SELECT reference,not_before FROM credential_gc; DROP TABLE credential_gc; ALTER TABLE credential_gc_v3 RENAME TO credential_gc;").map_err(store_error)?;
         tx.execute_batch(CREDENTIAL_SCHEMA).map_err(store_error)?;
-        tx.execute_batch("PRAGMA user_version=3;")
+        tx.execute_batch(ai::SCHEMA).map_err(store_error)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(store_error)?;
+        tx.commit().map_err(store_error)?;
+    }
+    if version == 3 {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(store_error)?;
+        tx.execute_batch(ai::SCHEMA).map_err(store_error)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
     }
@@ -553,10 +569,10 @@ fn persist(
             .map_err(store_error)?;
         }
         if migration {
-            tx.execute_batch(
-                "UPDATE credential_meta SET needs_scrub=1 WHERE id=1; PRAGMA user_version=3;",
-            )
-            .map_err(store_error)?;
+            tx.execute_batch("UPDATE credential_meta SET needs_scrub=1 WHERE id=1;")
+                .map_err(store_error)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(store_error)?;
         } else {
             document.revision = document.revision.checked_add(1).ok_or_else(invalid)?;
             tx.execute(
@@ -635,8 +651,21 @@ pub(super) fn collect_garbage(db: &mut Connection, vault: &dyn Vault) -> Result<
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
-    let references=tx.prepare("SELECT reference FROM credential_gc WHERE provider=?1 AND not_before<=unixepoch() AND NOT EXISTS(SELECT 1 FROM connections WHERE credential_ref=reference AND (SELECT provider FROM credential_settings WHERE id=1)=?1)").map_err(store_error)?
-        .query_map([vault.provider()],|row|row.get::<_,String>(0)).map_err(store_error)?.collect::<Result<Vec<_>,_>>().map_err(store_error)?;
+    let references = tx
+        .prepare(
+            "SELECT reference FROM credential_gc
+         WHERE provider=?1 AND not_before<=unixepoch() AND (
+           (SELECT provider FROM credential_settings WHERE id=1)<>?1 OR (
+             NOT EXISTS(SELECT 1 FROM connections WHERE credential_ref=reference)
+             AND NOT EXISTS(SELECT 1 FROM ai_providers WHERE credential_ref=reference)
+           )
+         )",
+        )
+        .map_err(store_error)?
+        .query_map([vault.provider()], |row| row.get::<_, String>(0))
+        .map_err(store_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(store_error)?;
     let mut removed = Vec::new();
     for reference in references {
         if let Ok(parsed) = CredentialRef::parse(&reference) {
@@ -1037,7 +1066,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
                 .unwrap(),
-            3
+            SCHEMA_VERSION
         );
         assert_eq!(
             db.query_row("SELECT needs_scrub FROM credential_meta", [], |r| r
@@ -1184,7 +1213,8 @@ mod tests {
         });
         assert!(save(&mut db, doc, &vault).is_err());
         assert_eq!(vault.writes.get(), 0);
-        db.pragma_update(None, "user_version", 4).unwrap();
+        db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
         drop(db);
         assert!(open(&path, &vault).is_err());
     }
@@ -1348,6 +1378,43 @@ mod credential_regressions {
     }
 }
 
+#[derive(PartialEq)]
+enum CredentialOwner {
+    Connection(String),
+    AiProvider(String),
+}
+
+fn credential_owners(db: &Connection) -> Result<Vec<(CredentialOwner, String)>, JsError> {
+    db.prepare(
+        "SELECT 0 AS kind,id,credential_ref FROM connections WHERE credential_ref IS NOT NULL
+         UNION ALL SELECT 1,id,credential_ref FROM ai_providers WHERE credential_ref IS NOT NULL
+         ORDER BY kind,id",
+    )
+    .map_err(store_error)?
+    .query_map([], |row| {
+        let id = row.get(1)?;
+        let owner = if row.get::<_, bool>(0)? {
+            CredentialOwner::AiProvider(id)
+        } else {
+            CredentialOwner::Connection(id)
+        };
+        Ok((owner, row.get(2)?))
+    })
+    .map_err(store_error)?
+    .collect::<Result<_, _>>()
+    .map_err(store_error)
+}
+
+fn verify_material(db: &Connection, owner: &CredentialOwner, bytes: &[u8]) -> Result<(), JsError> {
+    match owner {
+        CredentialOwner::Connection(_) => {
+            Secrets::decode(bytes)?;
+        }
+        CredentialOwner::AiProvider(id) => ai::verify_material(db, id, bytes)?,
+    }
+    Ok(())
+}
+
 /// Copy and verify every live credential before publishing the new backend.
 pub(super) fn migrate_provider(
     db: &mut Connection,
@@ -1359,6 +1426,7 @@ pub(super) fn migrate_provider(
     }
     let mut prepared = Vec::new();
     let revision;
+    let owners;
     {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1368,19 +1436,18 @@ pub(super) fn migrate_provider(
         if super::credential_backends::provider(&tx)? != source.provider() {
             return Err(failure("STORE_CONFLICT", "Credential backend changed"));
         }
-        for connection in document.connections {
-            let Some(previous) = connection.credential_ref else {
-                continue;
-            };
-            let previous = CredentialRef::parse(&previous)?;
+        owners = credential_owners(&tx)?;
+        for (owner, previous) in &owners {
+            let previous = CredentialRef::parse(previous)?;
             let bytes = source.get(&previous)?;
+            verify_material(&tx, owner, &bytes)?;
             let reference = if target.should_upgrade(&previous) {
                 target.new_reference(&bytes)?
             } else {
                 previous.clone()
             };
             tx.execute("INSERT INTO credential_gc(reference,not_before,provider) VALUES(?1,unixepoch()+86400,?2) ON CONFLICT(reference,provider) DO UPDATE SET not_before=excluded.not_before",params![reference.encode(),target.provider()]).map_err(store_error)?;
-            prepared.push((connection.id, previous, reference, bytes));
+            prepared.push((owner, previous, reference, bytes));
         }
         tx.commit().map_err(store_error)?;
     }
@@ -1401,14 +1468,23 @@ pub(super) fn migrate_provider(
         if super::credential_backends::provider(&tx)? != source.provider() {
             return Err(failure("STORE_CONFLICT", "Credential backend changed"));
         }
-        for (id, previous, reference, bytes) in &prepared {
+        // AI writes are independent of the Connection Hub revision.
+        if credential_owners(&tx)? != owners {
+            return Err(failure("STORE_CONFLICT", "Credential references changed"));
+        }
+        for (owner, previous, reference, bytes) in &prepared {
             verify_credential(target, reference, bytes)?;
             if previous != reference {
-                tx.execute(
-                    "UPDATE connections SET credential_ref=?1 WHERE id=?2",
-                    params![reference.encode(), id],
-                )
-                .map_err(store_error)?;
+                let (sql, id) = match owner {
+                    CredentialOwner::Connection(id) => {
+                        ("UPDATE connections SET credential_ref=?1 WHERE id=?2", id)
+                    }
+                    CredentialOwner::AiProvider(id) => {
+                        ("UPDATE ai_providers SET credential_ref=?1 WHERE id=?2", id)
+                    }
+                };
+                tx.execute(sql, params![reference.encode(), id])
+                    .map_err(store_error)?;
             }
             tx.execute(
                 "DELETE FROM credential_gc WHERE reference=?1 AND provider=?2",
@@ -1541,13 +1617,9 @@ pub(super) fn cleanup_native_after_keepass(
     if vault.provider() != "keepass" || super::credential_backends::provider(db)? != "keepass" {
         return Ok(());
     }
-    for reference in snapshot(db)?
-        .connections
-        .iter()
-        .filter_map(|c| c.credential_ref.as_deref())
-    {
-        let reference = CredentialRef::parse(reference)?;
-        let _ = Secrets::decode(&vault.get(&reference)?)?;
+    for (owner, reference) in credential_owners(db)? {
+        let reference = CredentialRef::parse(&reference)?;
+        verify_material(db, &owner, &vault.get(&reference)?)?;
     }
     vault.flush()?;
     collect_garbage(db, native)
@@ -1641,7 +1713,7 @@ mod provider_upgrade_tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            3
+            SCHEMA_VERSION
         );
     }
     #[test]
