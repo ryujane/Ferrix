@@ -269,7 +269,12 @@ fn headers(resolved: &AiResolvedProvider) -> Result<HeaderMap, JsError> {
 
 fn client(resolved: &AiResolvedProvider, url: &Url) -> Result<Client, JsError> {
     let p = &resolved.provider;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest's rustls-no-provider needs a process default even before the
+    // first Redis connection. Let rustls install the sole enabled provider
+    // (ring), leaving reqwest's platform certificate verifier intact.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::ClientConfig::builder();
+    }
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
