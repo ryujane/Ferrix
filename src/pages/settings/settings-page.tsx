@@ -27,7 +27,7 @@ import { Icon, type IconName } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
 import { useClipboardCopy } from "../../utils/clipboard";
 import { t, translateDynamic, type LanguageSettings } from "../../i18n";
-import type { SettingsState } from "./ai-controls";
+import type { Editor as AiEditor, SettingsState } from "./ai-controls";
 import { AiSettings } from "./ai-settings";
 import { CredentialSettingsSection } from "./credential-settings-section";
 import {
@@ -250,7 +250,7 @@ function ThemeCard(props: {
 export function SettingsPage(props: {
   ai?: SettingsState;
   requestedCategory?: SettingsTarget;
-  onCategoryOpened?: () => void;
+  onCategoryRequestHandled?: () => void;
   shortcutsEnabled?: boolean;
   preferences: PreferenceSettings;
   language: LanguageSettings;
@@ -333,7 +333,21 @@ export function SettingsPage(props: {
     }
     return true;
   }
+  let leaveAi: AiEditor["leave"] | undefined;
+  function registerLeave(leave: AiEditor["leave"]) {
+    leaveAi = leave;
+    return () => {
+      if (leaveAi === leave) leaveAi = undefined;
+    };
+  }
   function selectCategory(value: Category) {
+    if (category() === "ai" && value !== "ai" && leaveAi) {
+      leaveAi(() => applyCategory(value));
+      return;
+    }
+    applyCategory(value);
+  }
+  function applyCategory(value: Category) {
     // Both sections save independently. Setup and unlock must work even
     // while a JSON draft is invalid, without discarding that draft.
     if (value === "ai" || value === "credentials") {
@@ -348,8 +362,9 @@ export function SettingsPage(props: {
     const target = props.requestedCategory;
     if (!target || (target === "ai" && !props.ai)) return;
     untracked(() => {
+      // Consume even a cancelled request so the same link can be used again.
+      props.onCategoryRequestHandled?.();
       selectCategory(target);
-      props.onCategoryOpened?.();
     });
   });
   function cancel() {
@@ -641,7 +656,7 @@ export function SettingsPage(props: {
                 )}
                 icon="braces"
                 compact
-                onPress={toggleJson}
+                onPress={() => selectCategory(mode() === "json" ? "general" : "advanced")}
               />
             </View>
           </Scroll>
@@ -678,7 +693,11 @@ export function SettingsPage(props: {
               </Text>
             </View>
           ) : category() === "ai" && props.ai ? (
-            <AiSettings ai={props.ai} onUnlock={() => selectCategory("credentials")} />
+            <AiSettings
+              ai={props.ai}
+              registerLeave={registerLeave}
+              onUnlock={() => applyCategory("credentials")}
+            />
           ) : category() !== "credentials" && mode() === "json" ? (
             <View class="flex-1 min-h-0 p-4 gap-3">
               <View class="flex-row items-center gap-3">

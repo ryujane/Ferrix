@@ -59,7 +59,7 @@ function Fixture() {
         language={language}
         credentials={credentials}
         requestedCategory={target()}
-        onCategoryOpened={() => target.set(undefined)}
+        onCategoryRequestHandled={() => target.set(undefined)}
       />
     </ToastProvider>
   );
