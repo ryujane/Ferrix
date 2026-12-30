@@ -1,7 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Action } from "../../components/action";
 import { defaultAiPreferences, type AiProvider } from "../../data/ai/contract";
-import type { SettingsState } from "./ai-controls";
+import type { Editor, SettingsState } from "./ai-controls";
 import { newModel, newProvider } from "./ai-draft";
 import { AiSettings } from "./ai-settings";
 
@@ -19,6 +19,8 @@ function Fixture() {
   };
   const providers = signal<AiProvider[]>([original, local]);
   const locked = signal(false);
+  const visible = signal(true);
+  let leave: Editor["leave"] | undefined;
   const preferences = signal(defaultAiPreferences);
   const result = signal("idle");
   const ai: SettingsState = {
@@ -76,11 +78,31 @@ function Fixture() {
   };
   return (
     <View class="flex-1">
-      <AiSettings
-        ai={ai}
-        onUnlock={() => {
-          result.set("unlock requested");
-          locked.set(false);
+      <If when={visible()}>
+        <AiSettings
+          ai={ai}
+          registerLeave={(guard) => {
+            leave = guard;
+            return () => {
+              leave = undefined;
+            };
+          }}
+          onUnlock={() => {
+            result.set("unlock requested");
+            locked.set(false);
+          }}
+        />
+      </If>
+      <Action
+        testID="fixture-panel-unlock"
+        label="Panel unlock"
+        onPress={() => {
+          if (!leave) result.set("unregistered");
+          else
+            leave(() => {
+              visible.set(false);
+              result.set("credentials");
+            });
         }}
       />
       <Action

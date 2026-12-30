@@ -210,8 +210,25 @@ test("AI settings keep metadata and keyless operations available while locked", 
   expect(app.texts()).toContain("retained");
   await app.press("ai-section-usage");
   expect(app.texts().some((s) => s.endsWith("$0.000000"))).toBe(true);
-  await app.press("ai-unlock");
+  await app.press("ai-settings-unlock");
   expect(app.texts()).toContain("unlock requested");
+});
+
+test("panel unlock preserves cancelled edits and unregisters on leaving AI settings", async () => {
+  const app = await fixture();
+  await app.press("fixture-lock");
+  await app.type("ai-name", "-draft");
+  await app.press("fixture-panel-unlock");
+  expect(app.dialogs().length).toBe(1);
+  expect(app.value("ai-name")).toBe("Existing-draft");
+  expect(app.texts()).toContain("idle");
+  app.onDialog((dialog) => dialog.buttons[1]);
+  await app.press("fixture-panel-unlock");
+  expect(app.dialogs().length).toBe(2);
+  expect(app.texts()).toContain("credentials");
+  expect(app.shows("ai-settings")).toBe(false);
+  await app.press("fixture-panel-unlock");
+  expect(app.texts()).toContain("unregistered");
 });
 
 test("locking discards a replacement key before returning to provider setup", async () => {
@@ -219,7 +236,8 @@ test("locking discards a replacement key before returning to provider setup", as
   await app.type("ai-key", "synthetic-replacement");
   await app.press("fixture-lock");
   app.onDialog((dialog) => dialog.buttons[1]);
-  await app.press("ai-unlock");
+  await app.press("ai-settings-unlock");
+  expect(app.dialogs().length).toBe(1);
   await app.press("ai-save-provider");
   expect(app.texts()).toContain("retained");
 });
