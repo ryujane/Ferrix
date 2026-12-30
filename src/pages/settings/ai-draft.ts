@@ -104,6 +104,23 @@ export interface ProviderDraft {
   secret: AiSecret;
 }
 
+// Existing vault material is still required when editing or clearing it.
+// The native store remains authoritative for the saved reference.
+export function needsCredentials(d: ProviderDraft, request: boolean) {
+  const needsVault = (p: AiProvider) =>
+    p.hasApiKey ||
+    p.proxy.hasPassword ||
+    p.headers.length > 0 ||
+    (request && p.auth !== "none");
+  return !!(
+    (d.saved && needsVault(d.saved)) ||
+    needsVault(d.provider) ||
+    d.secret.apiKey ||
+    d.secret.proxyPassword ||
+    Object.values(d.secret.headers ?? {}).some(Boolean)
+  );
+}
+
 export function editProvider(
   d: ProviderDraft,
   patch: Partial<AiProvider>,

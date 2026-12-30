@@ -3,6 +3,7 @@ import { defaultAiPreferences } from "../../data/ai/contract";
 import {
   duplicateProvider,
   editProvider,
+  needsCredentials,
   newModel,
   newProvider,
   preferencesIssue,
@@ -134,6 +135,67 @@ const fixture = () =>
     height: 880,
     locale: "en",
   });
+
+test("AI settings identify all stored credential types after endpoint edits", () => {
+  const local = newProvider("Ollama", "Local");
+  for (const saved of [
+    { ...local, hasApiKey: true },
+    { ...local, headers: ["X-Tenant"] },
+    { ...local, proxy: { ...local.proxy, hasPassword: true } },
+  ]) {
+    const d = { provider: local, saved, secret: {} };
+    expect(needsCredentials(d, true)).toBe(true);
+    expect(needsCredentials(d, false)).toBe(true);
+  }
+  for (const secret of [
+    { apiKey: "test" },
+    { proxyPassword: "test" },
+    { headers: { "X-Token": "test" } },
+  ]) {
+    expect(needsCredentials({ provider: local, secret }, true)).toBe(true);
+  }
+  expect(needsCredentials({ provider: local, secret: {} }, true)).toBe(false);
+  const switched = {
+    saved: { ...local, auth: "bearer" as const },
+    provider: local,
+    secret: {},
+  };
+  expect(needsCredentials(switched, true)).toBe(true);
+  expect(needsCredentials(switched, false)).toBe(false);
+});
+
+test("AI settings keep metadata and keyless operations available while locked", async () => {
+  const app = await fixture();
+  await app.press("fixture-lock");
+  expect(app.texts()).toContain("Existing");
+  expect(app.accessibility("ai-test")?.disabled).toBe(true);
+  expect(app.accessibility("ai-save-provider")?.disabled).toBe(true);
+  await app.press("ai-provider-tab-models");
+  expect(app.accessibility("ai-discover")?.disabled).toBe(true);
+  expect(app.texts()).toContain("idle");
+  await app.press("ai-provider-local");
+  await app.press("ai-test");
+  expect(app.texts()).toContain("tested local-model");
+  await app.press("ai-provider-tab-models");
+  await app.press("ai-discover");
+  expect(app.texts()).toContain("discovered");
+  await app.press("ai-save-provider");
+  expect(app.texts()).toContain("retained");
+  await app.press("ai-section-usage");
+  expect(app.texts().some((s) => s.endsWith("$0.000000"))).toBe(true);
+  await app.press("ai-unlock");
+  expect(app.texts()).toContain("unlock requested");
+});
+
+test("locking discards a replacement key before returning to provider setup", async () => {
+  const app = await fixture();
+  await app.type("ai-key", "synthetic-replacement");
+  await app.press("fixture-lock");
+  app.onDialog((dialog) => dialog.buttons[1]);
+  await app.press("ai-unlock");
+  await app.press("ai-save-provider");
+  expect(app.texts()).toContain("retained");
+});
 
 test("AI settings require explicit target confirmation and never restore an edited secret", async () => {
   const app = await fixture();

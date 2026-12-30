@@ -1,4 +1,13 @@
-import { cleanup, Scroll, signal, Text, View, windowSize } from "nsh";
+import {
+  cleanup,
+  effect,
+  Scroll,
+  signal,
+  Text,
+  untracked,
+  View,
+  windowSize,
+} from "nsh";
 import { Button } from "nsh/base";
 import { Action } from "../../components/action";
 import { Choice, Field, Hint, Segments } from "../../components/form-controls";
@@ -17,6 +26,7 @@ import {
 import {
   duplicateProvider,
   editProvider,
+  needsCredentials,
   newProvider,
   type Preset,
   presets,
@@ -49,6 +59,16 @@ export function Providers(props: { editor: Editor }) {
   const discovered = signal<string[]>([]),
     header = signal("");
   const changed = () => !!draft().saved && !sameTarget(draft().saved!, p());
+  const blocked = (request: boolean) =>
+    ai.vaultLocked() && needsCredentials(draft(), request);
+  // Keep non-secret edits and provider selection across a lock. A pending
+  // confirmation must never resume with credentials entered before the lock.
+  effect(() => {
+    if (ai.vaultLocked()) {
+      draft.set({ ...untracked(draft), secret: {} });
+      discovered.set([]);
+    }
+  });
   cleanup(() => draft.set({ ...draft(), secret: {} }));
 
   function load(provider: AiProvider, saved?: AiProvider) {
@@ -69,7 +89,7 @@ export function Providers(props: { editor: Editor }) {
     patch({ proxy: { ...p().proxy, ...change } });
   }
   function credentials(change: AiSecret) {
-    if (!e.edit()) return;
+    if (ai.vaultLocked() || !e.edit()) return;
     discovered.set([]);
     draft.set({ ...draft(), secret: { ...secret(), ...change } });
   }
@@ -90,13 +110,13 @@ export function Providers(props: { editor: Editor }) {
   }
   function submit(kind: "save" | "test" | "discover") {
     void e.run(async () => {
+      if (blocked(kind !== "save")) return;
       const issue = providerIssue(draft());
       if (issue) {
         e.error.set(tr(issue));
         return;
       }
-      const input = providerInput(draft()),
-        current = p(),
+      const current = p(),
         id = model();
       if (changed()) {
         const target = [
@@ -112,10 +132,12 @@ export function Providers(props: { editor: Editor }) {
             "target",
             tr("targetHint") + "\n\n" + target,
           )) ||
-          !e.active()
+          !e.active() ||
+          blocked(kind !== "save")
         )
           return;
       }
+      const input = providerInput(draft());
       if (kind === "test") {
         const result = await ai.testProvider(input, id);
         e.notice.set(tr("tested") + " · " + result.latencyMs + " ms");
@@ -213,13 +235,13 @@ export function Providers(props: { editor: Editor }) {
               testID="ai-save-provider"
               label={tr("save")}
               primary
-              disabled={e.busy()}
+              disabled={e.busy() || blocked(false)}
               onPress={() => submit("save")}
             />
             <Action
               testID="ai-test"
               label={tr("test")}
-              disabled={e.busy() || !model()}
+              disabled={e.busy() || !model() || blocked(true)}
               onPress={() => submit("test")}
             />
             <Action
@@ -302,6 +324,7 @@ export function Providers(props: { editor: Editor }) {
             <If when={p().auth !== "none"}>
               <Password
                 id="ai-key"
+                locked={ai.vaultLocked()}
                 label="API Key"
                 stored={!changed() && p().hasApiKey}
                 value={secret().apiKey}
@@ -332,6 +355,7 @@ export function Providers(props: { editor: Editor }) {
               discovered={discovered()}
               active={model()}
               busy={e.busy()}
+              discoveryBlocked={blocked(true)}
               select={model.set}
               update={(models) => patch({ models })}
               discover={() => submit("discover")}
@@ -389,6 +413,7 @@ export function Providers(props: { editor: Editor }) {
               />
               <Password
                 id="ai-password"
+                locked={ai.vaultLocked()}
                 label={tr("password")}
                 stored={!changed() && p().proxy.hasPassword}
                 value={secret().proxyPassword}
@@ -408,7 +433,7 @@ export function Providers(props: { editor: Editor }) {
               <Action
                 testID="ai-add-header"
                 label={tr("add")}
-                disabled={e.busy()}
+                disabled={e.busy() || ai.vaultLocked()}
                 onPress={addHeader}
               />
             </View>
@@ -418,6 +443,7 @@ export function Providers(props: { editor: Editor }) {
                   <View class="flex-1">
                     <Password
                       id={`ai-header-${name()}`}
+                      locked={ai.vaultLocked()}
                       label={name()}
                       stored={
                         !changed() && !!draft().saved?.headers.includes(name())
@@ -428,7 +454,7 @@ export function Providers(props: { editor: Editor }) {
                   </View>
                   <Action
                     label={tr("remove")}
-                    disabled={e.busy()}
+                    disabled={e.busy() || ai.vaultLocked()}
                     onPress={() => {
                       changeHeader(name());
                       patch({
