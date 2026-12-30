@@ -1,4 +1,4 @@
-import { Picker, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Picker, Scroll, signal, Text, View } from "nsh";
 import { Action } from "../../components/action";
 import { ErrorText, Hint, Segments } from "../../components/form-controls";
 import { aiClient } from "../../data/ai/client";
@@ -146,11 +146,13 @@ function Transfer(props: { editor: Editor }) {
 interface AiSettingsProps {
   ai: SettingsState;
   onUnlock: () => void;
+  registerLeave?: (leave: Editor["leave"]) => () => void;
 }
 
 function SettingsContent(props: AiSettingsProps) {
   const editor = createEditor(props.ai),
     tab = signal("providers");
+  if (props.registerLeave) cleanup(props.registerLeave(editor.leave));
   return (
     <View class="flex-1 min-h-0">
       <View class="p-3 gap-2 border-b border-border">
@@ -169,7 +171,7 @@ function SettingsContent(props: AiSettingsProps) {
               <Hint>{tr("locked")}</Hint>
             </View>
             <Action
-              testID="ai-unlock"
+              testID="ai-settings-unlock"
               label={t("credentials.unlock")}
               disabled={editor.busy()}
               onPress={() => editor.leave(props.onUnlock)}
@@ -213,7 +215,11 @@ export function AiSettings(props: AiSettingsProps) {
           </View>
         }
       >
-        <SettingsContent ai={props.ai} onUnlock={props.onUnlock} />
+        <SettingsContent
+          ai={props.ai}
+          onUnlock={props.onUnlock}
+          registerLeave={props.registerLeave}
+        />
       </If>
     </View>
   );
