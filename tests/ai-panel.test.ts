@@ -32,6 +32,53 @@ test("AI setup opens settings and panel shortcuts respect input focus", async ()
   expect(app.texts()).toContain("calls=0/1/0/ask");
 });
 
+test("AI file paste never inserts paths into the prompt, including after removal", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Example ");
+  await app.paste("ai-composer", { text: "plain" });
+  const uris = ["file:///tmp/ferrix-panel/sample.csv"];
+  await app.paste("ai-composer", { uris });
+  await app.waitFor("ai-attachment-remove");
+  expect(app.value("ai-composer")).toBe("Example plain");
+  await app.press("ai-attachment-remove");
+  expect(app.value("ai-composer")).toBe("Example plain");
+
+  // Some pasteboards offer the path itself as an alternate text payload.
+  await app.press("lock");
+  await app.paste("ai-composer", {
+    uris,
+    text: "/tmp/ferrix-panel/sample.csv",
+  });
+  expect(app.shows("ai-attachment-remove")).toBe(false);
+  expect(app.value("ai-composer")).toBe("Example plain");
+});
+
+test("AI failed attachment reads cannot paste a fallback path", async () => {
+  const app = await panel();
+  app.onDialog((dialog) => dialog.buttons[0]);
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Keep me");
+  await app.paste("ai-composer", {
+    uris: ["file:///tmp/ferrix-panel/missing.csv"],
+    text: "/tmp/ferrix-panel/missing.csv",
+  });
+  await app.waitUntil(() => app.dialogs().length === 1);
+  expect(app.shows("ai-attachment-remove")).toBe(false);
+  expect(app.value("ai-composer")).toBe("Keep me");
+});
+
+test("AI text paste replaces the selection and keeps multiline text verbatim", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "old");
+  await app.keyboard.press("mod+a");
+  const text = "Redis 示例\n/tmp/intentional.csv";
+  await app.paste("ai-composer", { text });
+  expect(app.value("ai-composer")).toBe(text);
+  expect(app.texts()).toContain("calls=0/0/0/ask");
+});
+
 test("AI locked vault offers unlock and still allows a credential-free model", async () => {
   const app = await panel();
   await app.press("ai-settings-link");
