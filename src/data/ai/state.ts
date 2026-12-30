@@ -2,7 +2,13 @@ import { cleanup, effect, signal, untracked } from "nsh";
 import { translateDynamic } from "../../i18n";
 import { aiClient } from "./client";
 import { parseAiCommand } from "./command";
-import type { AiAttachment, AiSession, AiSnapshot } from "./contract";
+import type {
+  AiAttachment,
+  AiProvider,
+  AiProviderInput,
+  AiSession,
+  AiSnapshot,
+} from "./contract";
 import {
   checkAttachments,
   context,
@@ -43,10 +49,36 @@ export function createAiState(
     providers().find((p) => p.enabled && p.id === s?.providerId);
   const model = (s = current()) =>
     provider(s)?.models.find((m) => m.enabled && m.id === s?.model);
-  const locked = () =>
+  const vaultLocked = () =>
     !credentials.available() ||
     (credentials.status().provider === "keepass" &&
       !credentials.status().keepassUnlocked);
+  function needsCredentials(p?: AiProvider) {
+    return (
+      !!p &&
+      (p.auth !== "none" ||
+        p.hasApiKey ||
+        p.headers.length > 0 ||
+        p.proxy.hasPassword)
+    );
+  }
+  const locked = (p = provider()) => vaultLocked() && needsCredentials(p);
+
+  // The native store is authoritative. Use only public metadata and submitted
+  // edits here, never request a secret to decide if a probe is available.
+  function checkProbe({ provider: draft, secret }: AiProviderInput) {
+    if (!vaultLocked()) return;
+    const saved = providers().find((p) => p.id === draft.id);
+    if (
+      needsCredentials(draft) ||
+      needsCredentials(saved) ||
+      secret?.apiKey ||
+      secret?.proxyPassword ||
+      Object.values(secret?.headers ?? {}).some(Boolean)
+    )
+      throw new Error(fail("locked"));
+  }
+
   const targets = createTargets(hub, client, () => fail("target"));
   const changing = new Set<string>();
   let closing: Promise<void> | undefined;
@@ -61,7 +93,7 @@ export function createAiState(
     fail,
     refreshStats: history.refreshStats,
     blocked(s) {
-      if (locked()) {
+      if (vaultLocked() && needsCredentials(provider(s))) {
         fail("locked");
         return true;
       }
@@ -74,7 +106,7 @@ export function createAiState(
   });
 
   function create(temporary = false) {
-    const target = locked() ? undefined : targets.describe();
+    const target = targets.describe();
     const s = conversation(preferences(), target ? [target] : [], temporary);
     history.add(s);
     selected.set(s.id);
@@ -93,7 +125,6 @@ export function createAiState(
   function bind(connectionId: string, database: number) {
     const s = ensure();
     if (!editable(s)) return;
-    if (locked()) return void fail("locked");
     const next = targets.describe(connectionId, database);
     if (!next) return void fail("target");
     const same = s.targets.find(
@@ -127,11 +158,10 @@ export function createAiState(
   function clear() {
     const s = current();
     if (!s) return;
-    const bound = s.targets.filter((item) => targets.bound(s.id, item.id));
     void release(s);
     history.remove(s.id);
     const fresh = {
-      ...conversation(preferences(), s.targets, s.temporary),
+      ...conversation(preferences(), [], s.temporary),
       providerId: s.providerId,
       model: s.model,
       instructions: s.instructions,
@@ -139,7 +169,6 @@ export function createAiState(
     };
     history.add(fresh);
     selected.set(fresh.id);
-    if (!locked()) for (const item of bound) targets.bind(fresh.id, item);
   }
 
   async function clearHistory() {
@@ -243,8 +272,7 @@ export function createAiState(
     history.add(next, true);
     selected.set(next.id);
     for (const item of next.targets)
-      if (targets.bound(s.id, item.id) && !locked())
-        targets.bind(next.id, item);
+      if (targets.bound(s.id, item.id)) targets.bind(next.id, item);
   }
 
   function replay(messageId: string, text?: string) {
@@ -270,9 +298,12 @@ export function createAiState(
   }
 
   let backend = credentials.status().provider;
+  let wasLocked = vaultLocked();
   effect(() => {
     const next = credentials.status().provider;
-    const invalidate = locked() || backend !== next;
+    const nowLocked = vaultLocked();
+    const invalidate = (!wasLocked && nowLocked) || backend !== next;
+    wasLocked = nowLocked;
     backend = next;
     if (invalidate)
       untracked(() => {
@@ -295,6 +326,7 @@ export function createAiState(
 
   return {
     loading,
+    vaultLocked,
     locked,
     error,
     clearError,
@@ -314,11 +346,11 @@ export function createAiState(
       return success;
     },
     async testProvider(input, name) {
-      if (locked()) throw new Error(fail("locked"));
+      checkProbe(input);
       return client.testProvider(input, name);
     },
     async listModels(input) {
-      if (locked()) throw new Error(fail("locked"));
+      checkProbe(input);
       return client.listModels(input);
     },
     exportData: client.exportData,

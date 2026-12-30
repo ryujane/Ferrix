@@ -77,10 +77,12 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     cancelled: string[] = [];
   const decisions: unknown[][] = [];
   const events: AiEvent[][] = [];
+  const probes: string[] = [],
+    deleted: string[] = [];
   const snapshot: AiSnapshot = {
     providers: [provider("one"), provider("two")],
     sessions,
-    stats: [],
+    stats: [{ providerId: "one", model: "a", requests: 1, period: "total" }],
     preferences: {
       ...defaultAiPreferences,
       providerId: "one",
@@ -99,8 +101,14 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     exportData: unexpected,
     saveFile: unexpected,
     readAttachment: unexpected,
-    listModels: unexpected,
-    testProvider: unexpected,
+    listModels: async ({ provider }) => {
+      probes.push("list:" + provider.id);
+      return ["a"];
+    },
+    testProvider: async ({ provider }) => {
+      probes.push("test:" + provider.id);
+      return { latencyMs: 1, message: "ok" };
+    },
     redact: () => {
       throw new Error("unexpected preview");
     },
@@ -113,8 +121,14 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
       writes.push(s);
       return snapshot;
     },
-    clearHistory: async () => ({ ...snapshot, sessions: [] }),
-    deleteSession: async () => snapshot,
+    clearHistory: async () => {
+      deleted.push("all");
+      return { ...snapshot, sessions: [] };
+    },
+    deleteSession: async (id) => {
+      deleted.push(id);
+      return snapshot;
+    },
     deleteProvider: async (id) => ({
       ...snapshot,
       providers: snapshot.providers.filter((p) => p.id !== id),
@@ -164,6 +178,8 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     cancelled,
     events,
     decisions,
+    probes,
+    deleted,
     live,
     activeId,
     status,
@@ -526,4 +542,104 @@ test("AI titles and manual summaries have no tools and a flushed draft can be ed
   ai.setDraft("after");
   await ai.shutdown();
   expect(writes.at(-1)?.draft).toBe("after");
+});
+
+test("AI vault lock stops active work while history and a credential-free local model remain available", async () => {
+  const saved = conversation(
+    { ...defaultAiPreferences, providerId: "two", model: "a" },
+    [],
+    false,
+  );
+  saved.title = "saved chat";
+  saved.pinned = true;
+  saved.messages = [
+    { id: "q", role: "user", content: "searchable", createdAt: 1 },
+  ];
+  const { ai, events, status, requests, writes, probes, deleted, cancelled } =
+    await fixture([saved]);
+  const [local, secured] = ai.providers();
+  local.baseUrl = "http://localhost:11434/v1";
+  secured.hasApiKey = true;
+  ai.create();
+  ai.send("running");
+  ai.send("queued");
+  status.set({ ...status(), keepassUnlocked: false });
+  await until(() => !ai.running());
+  expect(cancelled).toEqual(["0"]);
+  expect(ai.queue()).toEqual([]);
+  expect(ai.vaultLocked()).toBe(true);
+  expect(ai.providers().map((p) => p.name)).toEqual(["ONE", "TWO"]);
+  expect(ai.sessions("searchable")[0].id).toBe(saved.id);
+  ai.select(saved.id);
+  expect(ai.locked()).toBe(true);
+  expect(ai.exportSession("md").includes("searchable")).toBe(true);
+  ai.setDraft("leave in draft");
+  ai.send();
+  expect(ai.current()?.draft).toBe("leave in draft");
+  expect(requests.length).toBe(1);
+  expect(await ai.listModels({ provider: local })).toEqual(["a"]);
+  expect((await ai.testProvider({ provider: local }, "a")).message).toBe("ok");
+  expect(probes).toEqual(["list:one", "test:one"]);
+  ai.remove(saved.id);
+  const temporary = ai.create(true);
+  expect(ai.locked()).toBe(false);
+  events[1] = [{ type: "delta", text: "local result" }, done];
+  ai.send("local");
+  await until(() => !ai.running());
+  expect(requests[1].temporary).toBe(true);
+  expect(ai.current()?.messages.at(-1)?.content).toBe("local result");
+  expect(await ai.clearHistory()).toBe(true);
+  expect(deleted).toEqual([saved.id, "all"]);
+  expect(ai.sessions("searchable")).toEqual([]);
+  expect(ai.stats()[0].requests).toBe(1);
+  await ai.shutdown();
+  expect(writes.some((s) => s.id === temporary.id)).toBe(false);
+});
+
+test("AI blocks locked credentials for probes and sends by provider, including header and proxy secrets", async () => {
+  const { ai, status, probes, requests } = await fixture();
+  status.set({ ...status(), keepassUnlocked: false });
+  await tick();
+  ai.create();
+  const local = ai.providers()[0];
+  const protectedProviders: AiProvider[] = [
+    { ...local, auth: "bearer" },
+    { ...local, hasApiKey: true },
+    { ...local, headers: ["X-Token"] },
+    { ...local, proxy: { ...local.proxy, hasPassword: true } },
+  ];
+  for (const secured of protectedProviders) {
+    ai.providers()[0] = secured;
+    expect(ai.locked()).toBe(true);
+    ai.send("blocked");
+    await expect(ai.testProvider({ provider: secured }, "a")).rejects.toThrow();
+    await expect(ai.listModels({ provider: local })).rejects.toThrow();
+  }
+  ai.providers()[0] = local;
+  for (const secret of [
+    { apiKey: "sample" },
+    { proxyPassword: "sample" },
+    { headers: { "X-Test": "sample" } },
+  ])
+    await expect(ai.listModels({ provider: local, secret })).rejects.toThrow();
+  expect(probes).toEqual([]);
+  expect(requests).toEqual([]);
+  expect(ai.locked()).toBe(false);
+  await ai.shutdown();
+});
+
+test("AI clear removes the current chat bindings without clearing all history", async () => {
+  const { ai, deleted } = await fixture();
+  const other = ai.create();
+  const current = ai.create();
+  ai.setMode("agent");
+  ai.bind("beta", 2);
+  ai.setDraft("discard");
+  ai.clear();
+  expect(ai.current()?.mode).toBe("ask");
+  expect(ai.current()?.draft).toBe("");
+  expect(ai.current()?.targets).toEqual([]);
+  expect(ai.sessions().some((s) => s.id === other.id)).toBe(true);
+  await ai.shutdown();
+  expect(deleted).toEqual([current.id]);
 });
