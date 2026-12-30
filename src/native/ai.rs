@@ -6,10 +6,7 @@ pub(crate) mod transport;
 pub(crate) mod types;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_core::{
-    file_dialog::{FileFilter, SaveDialog},
-    prelude::*,
-};
+use nsh_core::prelude::*;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -43,12 +40,13 @@ impl AiFiles {
             "json" => "JSON",
             _ => return Err(export_error()),
         };
-        let dialog = SaveDialog::new()
+        let path = file_dialog()
             .file_name(format!("ferrix-ai.{format}"))
-            .filter(FileFilter::new(label, [format]));
-        let Some(path) = pick_save_path(dialog).await.map_err(|_| export_error())? else {
-            return Ok(false);
-        };
+            .filter(FileFilter::new(label, [format]))
+            .save_file()
+            .await
+            .map_err(|_| export_error())?;
+        let Some(path) = path else { return Ok(false) };
         blocking(move || save_export(&path, &content))
             .await
             .map_err(|_| export_error())?
