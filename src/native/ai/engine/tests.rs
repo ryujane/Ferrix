@@ -168,10 +168,9 @@ async fn zero_budget_is_invalid_and_cancellation_stops_work_before_poll() {
     assert!(result.is_err());
 }
 
-/// A keyless, loopback-only provider returning an unsolicited tool call.
-/// Exercise the actual SQLite resolver, redaction, HTTP and Ask dispatch.
-#[tokio::test]
-async fn temporary_ask_refuses_unsolicited_calls_and_does_not_record_usage() {
+/// A keyless, loopback-only provider returning an invalid tool call.
+/// Capture exactly what reaches HTTP before any Redis authorization.
+async fn capture_request(mut req: AiRequest) -> serde_json::Value {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = AiProvider {
@@ -206,9 +205,7 @@ async fn temporary_ask_refuses_unsolicited_calls_and_does_not_record_usage() {
         [&provider.id, &encode(&provider).unwrap()],
     )
     .unwrap();
-    let mut req = request("temporary");
     req.temporary = true;
-    req.messages[0].content = r#"{"password":"never-send","name":"visible"}"#.into();
     let server = async {
         let mut stream = BufReader::new(listener.accept().await.unwrap().0);
         let mut length = None;
@@ -225,9 +222,6 @@ async fn temporary_ask_refuses_unsolicited_calls_and_does_not_record_usage() {
         let mut bytes = vec![0; length.unwrap()];
         stream.read_exact(&mut bytes).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(body.get("tools").is_none());
-        assert!(!body.to_string().contains("never-send"));
-        assert!(body.to_string().contains("visible"));
         let reply = serde_json::json!({
             "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
                 {"id":"one","type":"function","function":{"name":"redis_command","arguments":"{}"}}
@@ -236,10 +230,11 @@ async fn temporary_ask_refuses_unsolicited_calls_and_does_not_record_usage() {
         })
         .to_string();
         stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
+        body
     };
     let run = run();
     let client = conversation::execute(&run, req, db_path, Targets::new());
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+    let (result, body) = tokio::time::timeout(Duration::from_secs(8), async {
         tokio::join!(client, server)
     })
     .await
@@ -249,6 +244,58 @@ async fn temporary_ask_refuses_unsolicited_calls_and_does_not_record_usage() {
         .query_row("SELECT COUNT(*) FROM ai_stats", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, 0);
+    body
+}
+
+#[tokio::test]
+async fn temporary_ask_refuses_unsolicited_calls_and_does_not_record_usage() {
+    let mut req = request("temporary");
+    req.messages[0].content = r#"{"password":"never-send","name":"visible"}"#.into();
+    let body = capture_request(req).await;
+    assert!(body.get("tools").is_none());
+    assert!(!body.to_string().contains("never-send"));
+    assert!(body.to_string().contains("visible"));
+}
+
+#[tokio::test]
+async fn before_authorization_only_aliases_reach_the_provider() {
+    let mut req = request("private-session");
+    req.mode = "agent".into();
+    for i in 1..=2 {
+        req.targets.push(AiTarget {
+            id: format!("private-target-{i}"),
+            name: format!("private-tenant-{i} redis-{i}.internal:6379"),
+            connection_id: format!("private-connection-{i}"),
+            generation: format!("private-generation-{i}"),
+            database: 987650 + i,
+        });
+    }
+    let data = r#"{"name":"user-supplied","password":"never-send"}"#;
+    req.messages[0].attachments = Some(vec![AiAttachment {
+        name: "notes.json".into(),
+        kind: "text".into(),
+        data: data.into(),
+        size: data.len() as u32,
+        ..Default::default()
+    }]);
+    let body = capture_request(req).await;
+    assert_eq!(body["tools"][0]["function"]["name"], "redis_command");
+    let text = body["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains(r#"[{"targetId":"target-1"},{"targetId":"target-2"}]"#));
+    assert!(text.contains("user-supplied"));
+    let wire = body.to_string();
+    for forbidden in [
+        "private-",
+        ".internal:6379",
+        "987651",
+        "987652",
+        "never-send",
+    ] {
+        assert!(
+            !wire.contains(forbidden),
+            "unexpected metadata: {forbidden}"
+        );
+    }
 }
 
 #[tokio::test]
