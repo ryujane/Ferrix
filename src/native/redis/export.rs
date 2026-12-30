@@ -13,13 +13,12 @@ pub(super) async fn json(
             "JSON export exceeds its size limit",
         ));
     }
-    let path = pick_save_path(
-        nsh_core::file_dialog::SaveDialog::new()
-            .file_name(file_name)
-            .filter(nsh_core::file_dialog::FileFilter::new("JSON", ["json"])),
-    )
-    .await
-    .map_err(|_| error("EXPORT_FAILED", "Could not open the save dialog"))?;
+    let path = file_dialog()
+        .file_name(file_name)
+        .filter(FileFilter::new("JSON", ["json"]))
+        .save_file()
+        .await
+        .map_err(|_| error("EXPORT_FAILED", "Could not open the save dialog"))?;
     let Some(path) = path else { return Ok(None) };
     runtime()?
         .spawn_blocking(move || {
