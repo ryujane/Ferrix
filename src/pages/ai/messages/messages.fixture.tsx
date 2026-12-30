@@ -131,9 +131,17 @@ function Fixture() {
           onPaste={(e) => void pasteAttachments(ai, e)}
           class="h-8"
         />
-        <Button testID="add" onPress={() => void addAttachment(ai, picker)}>
-          <Text>Add</Text>
-        </Button>
+        <View class="flex-row gap-2">
+          <Button testID="add" onPress={() => void addAttachment(ai)}>
+            <Text>Add</Text>
+          </Button>
+          <Button
+            testID="add-fixture"
+            onPress={() => void addAttachment(ai, picker)}
+          >
+            <Text>Add fixture</Text>
+          </Button>
+        </View>
         <Button testID="unbind" onPress={() => bound.set(false)}>
           <Text>Unbind</Text>
         </Button>

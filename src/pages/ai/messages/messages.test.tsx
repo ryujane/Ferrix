@@ -27,8 +27,29 @@ test("AI code insertion, opening and target selection never approve commands", a
 
 test("AI attachments support file selection, inline preview and removal", async () => {
   const app = await open("./messages.fixture.tsx", options);
-  await app.press("add");
+  // NSH 0.9 AppKit does not intercept the native file dialog.
+  let intercepted = true;
+  try {
+    app.picks();
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ERR_NSH_TEST_UNSUPPORTED")
+      throw error;
+    intercepted = false;
+  }
+  if (intercepted) {
+    app.onPick(() => [
+      { name: "sample.csv", data: new TextEncoder().encode("key,value") },
+    ]);
+  }
+  await app.press(intercepted ? "add" : "add-fixture");
   await app.waitFor("sample.csv");
+  if (intercepted) {
+    const picks = app.picks();
+    expect(picks.length).toBe(1);
+    expect(picks[0].kind).toBe("files");
+    expect(picks[0].maxSize).toBe(5 * 1024 * 1024);
+    expect(picks[0].filters[0].extensions).toContain("csv");
+  }
   await app.press("sample.csv");
   expect(app.texts()).toContain("key,value");
   await app.press("ai-attachment-remove");
