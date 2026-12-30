@@ -16,6 +16,9 @@ pub struct AiPreview;
 
 #[module]
 impl AiPreview {
+    /// Return a local preview of text or JSON in `content`, applying default
+    /// rules plus field-name globs in `fields` and Redis key globs in `keys`.
+    /// Runs synchronously, grants no access and starts no cancellable task.
     pub fn redact(content: String, fields: Vec<String>, keys: Vec<String>) -> String {
         Redactor::new(&fields, &keys, &[]).text(&content)
     }
