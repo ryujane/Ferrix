@@ -2,7 +2,7 @@ import { Picker, Scroll, signal, Text, View } from "nsh";
 import { Action } from "../../components/action";
 import { ErrorText, Hint, Segments } from "../../components/form-controls";
 import { aiClient } from "../../data/ai/client";
-
+import { t } from "../../i18n";
 import {
   confirmAction,
   createEditor,
@@ -143,7 +143,12 @@ function Transfer(props: { editor: Editor }) {
   );
 }
 
-function SettingsContent(props: { ai: SettingsState }) {
+interface AiSettingsProps {
+  ai: SettingsState;
+  onUnlock: () => void;
+}
+
+function SettingsContent(props: AiSettingsProps) {
   const editor = createEditor(props.ai),
     tab = signal("providers");
   return (
@@ -158,6 +163,19 @@ function SettingsContent(props: { ai: SettingsState }) {
             if (v !== tab()) editor.leave(() => tab.set(v));
           }}
         />
+        <If when={props.ai.vaultLocked()}>
+          <View class="flex-row items-center gap-2">
+            <View class="flex-1">
+              <Hint>{tr("locked")}</Hint>
+            </View>
+            <Action
+              testID="ai-unlock"
+              label={t("credentials.unlock")}
+              disabled={editor.busy()}
+              onPress={() => editor.leave(props.onUnlock)}
+            />
+          </View>
+        </If>
         <ErrorText message={editor.error()} />
         <If when={editor.busy() || !!editor.notice() || editor.dirty()}>
           <Text
@@ -184,18 +202,18 @@ function SettingsContent(props: { ai: SettingsState }) {
   );
 }
 
-export function AiSettings(props: { ai: SettingsState }) {
+export function AiSettings(props: AiSettingsProps) {
   return (
     <View class="flex-1 min-h-0 min-w-0 bg-workspace" testID="ai-settings">
       <If
-        when={!props.ai.loading() && !props.ai.locked()}
+        when={!props.ai.loading()}
         else={
           <View class="p-4">
-            <Hint>{tr(props.ai.locked() ? "locked" : "busy")}</Hint>
+            <Hint>{tr("busy")}</Hint>
           </View>
         }
       >
-        <SettingsContent ai={props.ai} />
+        <SettingsContent ai={props.ai} onUnlock={props.onUnlock} />
       </If>
     </View>
   );

@@ -21,6 +21,7 @@ export function Models(props: {
   update: (models: AiModel[]) => void;
   discover: () => void;
   busy: boolean;
+  discoveryBlocked: boolean;
 }) {
   const query = signal(""),
     limit = signal(12);
@@ -70,7 +71,7 @@ export function Models(props: {
         <Action
           testID="ai-discover"
           label={tr("discover")}
-          disabled={props.busy}
+          disabled={props.busy || props.discoveryBlocked}
           onPress={props.discover}
         />
       </View>

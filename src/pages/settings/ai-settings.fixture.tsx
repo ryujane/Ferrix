@@ -1,4 +1,5 @@
 import { mount, signal, Text, View } from "nsh";
+import { Action } from "../../components/action";
 import { defaultAiPreferences, type AiProvider } from "../../data/ai/contract";
 import type { SettingsState } from "./ai-controls";
 import { newModel, newProvider } from "./ai-draft";
@@ -11,14 +12,20 @@ function Fixture() {
     hasApiKey: true,
     models: [newModel("mock")],
   };
-  const providers = signal<AiProvider[]>([original]);
+  const local = {
+    ...newProvider("Ollama", "Local fixture"),
+    id: "local",
+    models: [newModel("local-model")],
+  };
+  const providers = signal<AiProvider[]>([original, local]);
+  const locked = signal(false);
   const preferences = signal(defaultAiPreferences);
   const result = signal("idle");
   const ai: SettingsState = {
     providers,
     preferences,
     loading: () => false,
-    locked: () => false,
+    vaultLocked: locked,
     error: () => "",
     stats: () => [
       {
@@ -69,7 +76,18 @@ function Fixture() {
   };
   return (
     <View class="flex-1">
-      <AiSettings ai={ai} />
+      <AiSettings
+        ai={ai}
+        onUnlock={() => {
+          result.set("unlock requested");
+          locked.set(false);
+        }}
+      />
+      <Action
+        testID="fixture-lock"
+        label="Lock"
+        onPress={() => locked.set(true)}
+      />
       <Text>{result()}</Text>
     </View>
   );

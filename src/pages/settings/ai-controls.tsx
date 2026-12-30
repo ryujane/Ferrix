@@ -8,7 +8,7 @@ import {
 } from "../../components/form-controls";
 import type { AiParameters } from "../../data/ai/contract";
 import type { AiState } from "../../data/ai/state";
-import { translateDynamic } from "../../i18n";
+import { t, translateDynamic } from "../../i18n";
 
 export const tr = (key: string) => translateDynamic(`ai.settings.${key}`);
 export const items = (keys: string[]) =>
@@ -30,7 +30,7 @@ export async function confirmAction(title: string, message: string) {
 export type SettingsState = Pick<
   AiState,
   | "loading"
-  | "locked"
+  | "vaultLocked"
   | "error"
   | "providers"
   | "preferences"
@@ -203,6 +203,7 @@ export function Password(props: {
   label: string;
   value?: string;
   stored: boolean;
+  locked: boolean;
   change: (v: string | undefined) => void;
 }) {
   return (
@@ -215,21 +216,26 @@ export function Password(props: {
           testID={props.id}
           accessibilityLabel={props.label}
           masked
+          readonly={props.locked}
           autoComplete="new-password"
           autoCorrect={false}
           autoCapitalize="none"
           class={`flex-1 ${compactInputClass}`}
           value={props.value ?? ""}
-          placeholder={tr(
-            props.value === ""
-              ? "willClear"
-              : props.stored
-                ? "stored"
-                : "enterSecret",
-          )}
+          placeholder={
+            props.locked
+              ? t("credentials.locked")
+              : tr(
+                  props.value === ""
+                    ? "willClear"
+                    : props.stored
+                      ? "stored"
+                      : "enterSecret",
+                )
+          }
           onChange={({ value }) => props.change(value || undefined)}
         />
-        <If when={props.value !== undefined || props.stored}>
+        <If when={!props.locked && (props.value !== undefined || props.stored)}>
           <Action
             compact
             testID={props.id + "-clear"}
