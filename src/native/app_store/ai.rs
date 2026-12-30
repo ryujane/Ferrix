@@ -136,6 +136,16 @@ fn save_session(db: &Connection, session: AiSession) -> Result<(), JsError> {
     Ok(())
 }
 
+// History is plaintext and independent of the credential backend and counters.
+fn delete_history(db: &Connection, id: Option<&str>) -> Result<(), JsError> {
+    match id {
+        Some(id) => db.execute("DELETE FROM ai_sessions WHERE id=?1", [id]),
+        None => db.execute("DELETE FROM ai_sessions", []),
+    }
+    .map(|_| ())
+    .map_err(store_error)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Export {
@@ -250,19 +260,12 @@ impl AiStore {
 
     /// Delete a conversation and its associated plaintext data.
     pub fn delete_session(id: String, sys: System) -> Result<Later<String>, JsError> {
-        update(sys, move |_, db| {
-            db.execute("DELETE FROM ai_sessions WHERE id=?1", [id])
-                .map_err(store_error)?;
-            Ok(())
-        })
+        update(sys, move |_, db| delete_history(db, Some(&id)))
     }
 
     /// Delete all saved conversations, including pinned chats.
     pub fn clear_history(sys: System) -> Result<Later<String>, JsError> {
-        update(sys, |_, db| {
-            db.execute_batch("DELETE FROM ai_sessions;")
-                .map_err(store_error)
-        })
+        update(sys, |_, db| delete_history(db, None))
     }
 
     /// Reset usage counters without deleting chats.
