@@ -32,7 +32,39 @@ test("AI provider settings link to the locked credential store", async () => {
   await app.press("settings-ai-result");
   await app.waitFor("ai-settings");
   await app.type("settings-search", "unmatched-filter");
-  await app.press("text:Unlock KeePass");
+  await app.press("ai-settings-unlock");
   await app.waitFor("credential-unlock");
   expect(app.value("settings-search")).toBe("");
 });
+
+for (const [source, unlock] of [
+  ["panel", "open-credentials"],
+  ["settings", "ai-settings-unlock"],
+  ["sidebar", "settings-category-credentials"],
+] as const) {
+  test(`AI ${source} unlock asks once and keeps a cancelled provider draft`, async () => {
+    const app = await open("./settings-target.fixture.tsx", {
+      platform: "macos",
+      width: 1100,
+      height: 850,
+      storage: { "ferrix.language": "en" },
+    });
+    await app.press("settings-category-ai");
+    await app.type("ai-name", " draft");
+    const draft = app.value("ai-name");
+    expect(draft).toContain("draft");
+    await app.type("settings-search", "unmatched-filter");
+
+    app.onDialog((dialog) => dialog.buttons[0]);
+    await app.press(unlock);
+    expect(app.dialogs().length).toBe(1);
+    expect(app.value("ai-name")).toBe(draft);
+    expect(app.value("settings-search")).toBe("unmatched-filter");
+
+    app.onDialog((dialog) => dialog.buttons[1]);
+    await app.press(unlock);
+    await app.waitFor("credential-unlock");
+    expect(app.dialogs().length).toBe(2);
+    expect(app.value("settings-search")).toBe("");
+  });
+}

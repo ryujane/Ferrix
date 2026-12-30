@@ -279,7 +279,7 @@ function Application() {
                   <SettingsPage
                     ai={ai}
                     requestedCategory={settingsTarget()}
-                    onCategoryOpened={() => settingsTarget.set(undefined)}
+                    onCategoryRequestHandled={() => settingsTarget.set(undefined)}
                     shortcutsEnabled={!dock.focused()}
                     preferences={preferences}
                     language={language}
