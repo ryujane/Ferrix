@@ -706,3 +706,45 @@ async fn leaked_short_key_stops_both_probe_and_discovery_before_connecting() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn https_probe_initializes_tls_and_rejects_untrusted_loopback_certificate() {
+    let server = listener().await;
+    let mut p = local(&server, "openai");
+    p.provider.base_url = p.provider.base_url.replacen("http:", "https:", 1);
+    let cancel = CancellationToken::new();
+    let m = model();
+    let peer = async {
+        // Build the server only after the client connects. Running this test
+        // alone exercises cold startup without Redis or a server installing TLS.
+        let (socket, _) = server.accept().await.unwrap();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .unwrap()
+            .clone();
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key.into())
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let failure = acceptor.accept(socket).await.unwrap_err();
+        assert!(
+            matches!(
+                failure
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<rustls::Error>()),
+                Some(rustls::Error::AlertReceived(_))
+            ),
+            "expected client rejection, got {failure:?}"
+        );
+    };
+    let (result, peer) = tokio::join!(
+        test_provider(&p, &m, &cancel),
+        timeout(Duration::from_secs(5), peer)
+    );
+    peer.unwrap();
+    assert_eq!(result.unwrap_err().code(), Some("AI_NETWORK"));
+}
