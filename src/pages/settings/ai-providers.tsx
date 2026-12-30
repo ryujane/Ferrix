@@ -167,13 +167,22 @@ export function Providers(props: { editor: Editor }) {
     });
   }
   function duplicate() {
+    // Only the saved endpoint has passed native checks against the source
+    // credentials. The new provider ID cannot perform that comparison.
+    const saved = draft().saved;
+    if (!saved) return;
     const issue = providerIssue(draft());
     if (issue === "invalidUrl" || issue === "invalidProxy") {
       e.error.set(tr(issue));
       return;
     }
+    const savedIssue = providerIssue({ saved, provider: saved, secret: {} });
+    if (savedIssue) {
+      e.error.set(tr(savedIssue));
+      return;
+    }
     e.leave(() =>
-      load(duplicateProvider(p(), p().name + " " + tr("copySuffix"))),
+      load(duplicateProvider(saved, saved.name + " " + tr("copySuffix"))),
     );
   }
   const narrow = () => windowSize().width < 960;
@@ -247,7 +256,7 @@ export function Providers(props: { editor: Editor }) {
             <Action
               testID="ai-copy-provider"
               label={tr("copy")}
-              disabled={e.busy()}
+              disabled={e.busy() || !draft().saved}
               onPress={duplicate}
             />
             <Action

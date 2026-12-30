@@ -136,6 +136,33 @@ const fixture = () =>
     locale: "en",
   });
 
+test("AI settings duplicate the saved endpoint after discarding a modified URL", async () => {
+  const app = await fixture();
+  const savedUrl = app.value("ai-url");
+  await app.type("ai-url", "/tenant-qaX731/v1");
+  await app.type("ai-name", "-unsaved");
+  await app.type("ai-key", "qaX731");
+  expect(app.value("ai-url")).toContain("qaX731");
+  app.onDialog((dialog) => dialog.buttons[1]);
+  await app.press("ai-copy-provider");
+  expect(app.dialogs().length).toBe(1);
+  expect(app.value("ai-url")).toBe(savedUrl);
+  expect(app.value("ai-name")).not.toContain("unsaved");
+  expect(app.accessibility("ai-copy-provider")?.disabled).toBe(true);
+  await app.press("ai-save-provider");
+  expect(app.texts()).toContain("retained");
+  expect(app.value("ai-url")).toBe(savedUrl);
+  expect(app.accessibility("ai-copy-provider")?.disabled).toBe(false);
+});
+
+test("AI settings disable duplication of a new provider until it is saved", async () => {
+  const app = await fixture();
+  await app.press("ai-add-provider");
+  expect(app.accessibility("ai-copy-provider")?.disabled).toBe(true);
+  await app.press("ai-save-provider");
+  expect(app.accessibility("ai-copy-provider")?.disabled).toBe(false);
+});
+
 test("AI settings identify all stored credential types after endpoint edits", () => {
   const local = newProvider("Ollama", "Local");
   for (const saved of [
