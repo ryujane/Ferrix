@@ -27,10 +27,8 @@ test("AI code insertion, opening and target selection never approve commands", a
 
 test("AI attachments support file selection, inline preview and removal", async () => {
   const app = await open("./messages.fixture.tsx", options);
-  app.onPick(() => [
-    { name: "sample.csv", data: new TextEncoder().encode("key,value") },
-  ]);
   await app.press("add");
+  await app.waitFor("sample.csv");
   await app.press("sample.csv");
   expect(app.texts()).toContain("key,value");
   await app.press("ai-attachment-remove");
