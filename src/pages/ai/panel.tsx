@@ -47,6 +47,7 @@ type PanelProps = {
   shortcuts: AiShortcuts;
   onClose: () => void;
   onSettings: () => void;
+  onUnlock: () => void;
   onOpenKey: (target: AiTarget, key: string) => void;
   onInsertCommand: (command: string, target?: AiTarget) => void;
   onOpenConsole: (target?: AiTarget) => void;
@@ -106,14 +107,7 @@ export function AiPanel(props: PanelProps) {
     if (!chat()) composing.set(false);
   });
   effect(() => {
-    if (
-      !props.visible ||
-      !focused() ||
-      composing() ||
-      ai.loading() ||
-      ai.locked()
-    )
-      return;
+    if (!props.visible || !focused() || composing() || ai.loading()) return;
     const keys = props.shortcuts;
     return keymap.bind(
       {
@@ -152,7 +146,7 @@ export function AiPanel(props: PanelProps) {
           accessibilityLabel={title()}
           class="flex-1 min-w-0 flex-row items-center rounded hover:bg-accent focus:ring-1 focus:ring-ring p-1 gap-1"
           onPress={() => show("history")}
-          disabled={ai.loading() || ai.locked()}
+          disabled={ai.loading()}
         >
           <Text
             style={{ numberOfLines: 1 }}
@@ -167,7 +161,7 @@ export function AiPanel(props: PanelProps) {
           icon="plus"
           size={28}
           label={p("new")}
-          disabled={ai.loading() || ai.locked()}
+          disabled={ai.loading()}
           onPress={() => create()}
         />
         <IconButton
@@ -176,7 +170,7 @@ export function AiPanel(props: PanelProps) {
           size={28}
           label={p("history")}
           selected={page() === "history"}
-          disabled={ai.loading() || ai.locked()}
+          disabled={ai.loading()}
           onPress={() => show("history")}
         />
         <IconButton
@@ -185,7 +179,7 @@ export function AiPanel(props: PanelProps) {
           size={28}
           label={p("options")}
           selected={page() === "options"}
-          disabled={ai.loading() || ai.locked()}
+          disabled={ai.loading()}
           onPress={() => show("options")}
         />
         <IconButton
@@ -215,15 +209,26 @@ export function AiPanel(props: PanelProps) {
           />
         </View>
       </If>
-      <If when={ai.loading() || ai.locked()}>
-        <View class="flex-1 p-5 gap-3 justify-center">
-          <Hint>{p(ai.loading() ? "loading" : "locked")}</Hint>
-          {!ai.loading() && (
-            <Action icon="settings" label={p("settings")} onPress={settings} />
-          )}
+      <If when={ai.loading()}>
+        <View class="flex-1 p-5 justify-center">
+          <Hint>{p("loading")}</Hint>
         </View>
       </If>
-      <If when={!ai.loading() && !ai.locked()}>
+      <If when={!ai.loading()}>
+        <If when={ai.vaultLocked()}>
+          <View class="flex-row items-center gap-2 bg-inset px-3 py-1">
+            <Text class="flex-1 min-w-0 text-(--text-size-12) text-faint">
+              {p(ai.locked() ? "locked" : "vaultLocked")}
+            </Text>
+            <Action
+              testID="ai-unlock"
+              compact
+              icon="shield"
+              label={p("unlock")}
+              onPress={props.onUnlock}
+            />
+          </View>
+        </If>
         <If when={chat()}>
           <If when={configured() && !!ai.current()}>
             <Button
@@ -525,6 +530,7 @@ function Queue(props: { ai: AiState; back: () => void }) {
                 icon="send"
                 compact
                 label={p("sendNow")}
+                disabled={ai.locked()}
                 onPress={() => {
                   ai.sendNow(item.id);
                   props.back();
@@ -597,6 +603,7 @@ function SessionAction(props: { ai: AiState; action: Page; back: () => void }) {
           primary
           label={p("compact")}
           disabled={
+            ai.locked() ||
             !ai.model() ||
             !!ai.run() ||
             !!ai.queue().length ||

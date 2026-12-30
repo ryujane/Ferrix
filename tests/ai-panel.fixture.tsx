@@ -1,5 +1,5 @@
 import { mount, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import { setLocale } from "nsh/i18n";
 import { ToastProvider } from "../src/components/toast";
 import type { AiState } from "../src/data/ai/state";
@@ -18,18 +18,33 @@ function Fixture() {
   const ready = signal(false),
     mode = signal("ask"),
     custom = signal(false);
+  const vaultLocked = signal(false),
+    unlocks = signal(0),
+    historyClears = signal(0),
+    provider = signal("p"),
+    saved = signal(["Alpha", "Beta"]);
   const model = { name: "Demo", id: "demo", enabled: true };
   const ai = {
     loading: () => false,
-    locked: () => false,
+    vaultLocked,
+    locked: () => vaultLocked() && provider() === "p",
     error: () => "",
     run: () => undefined,
     queue: () => [],
     providers: () =>
       ready()
-        ? [{ id: "p", name: "Provider", enabled: true, models: [model] }]
+        ? [
+            { id: "p", name: "Provider", enabled: true, models: [model] },
+            {
+              id: "local",
+              name: "Local",
+              enabled: true,
+              models: [{ ...model, name: "Offline" }],
+            },
+          ]
         : [],
     model: () => model,
+    setModel: (id: string) => provider.set(id),
     attachments: () => [],
     context: () => ({ tokens: 1, limit: 100, ratio: 0.01 }),
     preferences: () => ({
@@ -37,7 +52,7 @@ function Fixture() {
     }),
     current: () => ({
       id: String(created()),
-      providerId: "p",
+      providerId: provider(),
       model: "demo",
       targets: [],
       messages: [],
@@ -59,7 +74,23 @@ function Fixture() {
       created.set(created() + 1);
       draft.set("");
     },
-    sessions: () => [],
+    sessions: (query = "") =>
+      saved()
+        .filter((title) => title.includes(query))
+        .map((title) => ({
+          title,
+          id: title,
+          model: "demo",
+          messages: [],
+          updatedAt: 1,
+          pinned: title === "Alpha",
+        })),
+    remove: (id: string) => saved.set(saved().filter((title) => title !== id)),
+    clearHistory: async () => {
+      historyClears.set(historyClears() + 1);
+      saved.set([]);
+      return true;
+    },
   } as unknown as AiState;
   const context = {
     references: () => [
@@ -77,9 +108,13 @@ function Fixture() {
         class="h-8"
         onChange={({ value }) => custom.set(value === "custom")}
       />
-      <Text testID="clears">{String(clears())}</Text>
+      <Button testID="lock" class="h-6" onPress={() => vaultLocked.set(true)}>
+        <Text>Lock</Text>
+      </Button>
+      <Text>{`unlocks=${unlocks()} history=${historyClears()} saved=${saved().length}`}</Text>
+      <Text testID="clears">{`clears=${clears()}`}</Text>
       <Text testID="calls">
-        {[sends(), created(), references(), mode()].join("/")}
+        {`calls=${[sends(), created(), references(), mode()].join("/")}`}
       </Text>
       <AiPanel
         ai={ai}
@@ -96,6 +131,7 @@ function Fixture() {
         }}
         onClose={() => {}}
         onSettings={() => ready.set(true)}
+        onUnlock={() => unlocks.set(unlocks() + 1)}
         onOpenKey={() => {}}
         onInsertCommand={() => {}}
         onOpenConsole={() => {}}
