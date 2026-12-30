@@ -443,3 +443,33 @@ fn failed_publication_retires_only_new_generation_and_tampering_blocks_resolutio
     };
     assert!(providers::resolve(saved.as_ref(), input, Some(&native)).is_err());
 }
+
+#[test]
+fn endpoint_cannot_contain_current_or_replaced_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let native = TestVault::default();
+    let mut db = open_metadata(&path).unwrap();
+    let mut initial = sample();
+    let old = "peach-basil-coral-rain-460";
+    let new = "iris-pine-lime-hill-283";
+    initial.secret.as_mut().unwrap().api_key = Some(old.into());
+    save(&mut db, initial, &native).unwrap();
+    let original = reference(&db);
+    for marker in [
+        old,
+        new,
+        "synthetic-header-value",
+        "synthetic-proxy-password",
+    ] {
+        let mut edit = sample();
+        edit.provider.base_url = format!("https://example.invalid/{marker}/v1");
+        edit.secret.as_mut().unwrap().api_key = Some(new.into());
+        let saved = providers::get(&db, "provider-a").unwrap();
+        assert!(providers::resolve(saved.as_ref(), edit.clone(), Some(&native)).is_err());
+        assert!(save(&mut db, edit, &native).is_err());
+        assert_eq!(reference(&db), original);
+        assert_eq!(native.values.borrow().len(), 1);
+        no_marker(&path, marker);
+    }
+}
