@@ -27,7 +27,7 @@ import { Icon, type IconName } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
 import { useClipboardCopy } from "../../utils/clipboard";
 import { t, translateDynamic, type LanguageSettings } from "../../i18n";
-import type { AiState } from "../../data/ai/state";
+import type { SettingsState } from "./ai-controls";
 import { AiSettings } from "./ai-settings";
 import { CredentialSettingsSection } from "./credential-settings-section";
 import {
@@ -46,14 +46,14 @@ import {
 } from "../../data/preferences";
 
 type SettingField = Exclude<keyof PreferencesDocument, "version" | "aiShortcuts">;
+export type SettingsTarget = "ai" | "credentials";
 type Category =
   | "general"
   | "appearance"
   | "browser"
   | "formatting"
   | "safety"
-  | "ai"
-  | "credentials"
+  | SettingsTarget
   | "shortcuts"
   | "advanced";
 const categories: readonly { id: Category; icon: IconName }[] = [
@@ -248,9 +248,9 @@ function ThemeCard(props: {
 }
 
 export function SettingsPage(props: {
-  ai?: AiState;
-  openAi?: boolean;
-  onAiOpened?: () => void;
+  ai?: SettingsState;
+  requestedCategory?: SettingsTarget;
+  onCategoryOpened?: () => void;
   shortcutsEnabled?: boolean;
   preferences: PreferenceSettings;
   language: LanguageSettings;
@@ -278,6 +278,7 @@ export function SettingsPage(props: {
   const width = signal(windowSize().width);
   const narrow = () => width() < 760;
   const sections = categories.filter((item) => item.id !== "ai" || props.ai);
+  const independent = () => category() === "ai" || category() === "credentials";
   const dirty = computed(
     () =>
       saveFailed() ||
@@ -333,9 +334,9 @@ export function SettingsPage(props: {
     return true;
   }
   function selectCategory(value: Category) {
-    // Provider settings save independently. Leave even an invalid JSON draft
-    // intact while the panel's setup link opens this category.
-    if (value === "ai") {
+    // Both sections save independently. Setup and unlock must work even
+    // while a JSON draft is invalid, without discarding that draft.
+    if (value === "ai" || value === "credentials") {
       query.set("");
       category.set(value);
       return;
@@ -344,10 +345,11 @@ export function SettingsPage(props: {
     category.set(value);
   }
   effect(() => {
-    if (!props.ai || !props.openAi) return;
+    const target = props.requestedCategory;
+    if (!target || (target === "ai" && !props.ai)) return;
     untracked(() => {
-      selectCategory("ai");
-      props.onAiOpened?.();
+      selectCategory(target);
+      props.onCategoryOpened?.();
     });
   });
   function cancel() {
@@ -421,7 +423,7 @@ export function SettingsPage(props: {
     return keymap.bind("mod+f", () => search?.focus());
   });
   effect(() => {
-    if (props.shortcutsEnabled === false || category() === "ai") return;
+    if (props.shortcutsEnabled === false || independent()) return;
     return keymap.bind("mod+s", () => void save());
   });
 
@@ -659,7 +661,7 @@ export function SettingsPage(props: {
               </Text>
             </View>
           )}
-          {category() !== "ai" && (status() || props.preferences.error()) && (
+          {!independent() && (status() || props.preferences.error()) && (
             <View class="shrink-0 border-b border-border px-4 py-2">
               <Text
                 testID="settings-notice"
@@ -676,8 +678,8 @@ export function SettingsPage(props: {
               </Text>
             </View>
           ) : category() === "ai" && props.ai ? (
-            <AiSettings ai={props.ai} />
-          ) : mode() === "json" ? (
+            <AiSettings ai={props.ai} onUnlock={() => selectCategory("credentials")} />
+          ) : category() !== "credentials" && mode() === "json" ? (
             <View class="flex-1 min-h-0 p-4 gap-3">
               <View class="flex-row items-center gap-3">
                 <Text class="flex-1 text-(--text-size-14)/(--line-height-20) font-semibold text-foreground">
@@ -1038,7 +1040,7 @@ export function SettingsPage(props: {
               )}
             </Scroll>
           )}
-          <View class={`shrink-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3 py-2 ${category() === "ai" ? "hidden" : "flex"}`}>
+          <View class={`shrink-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3 py-2 ${independent() ? "hidden" : "flex"}`}>
             <Action
               testID="settings-reset"
               label={t("settings.reset")}

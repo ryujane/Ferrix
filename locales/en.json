@@ -1089,7 +1089,7 @@
       "unsaved": "Unsaved changes will be lost when you leave.",
       "saved": "Saved",
       "busy": "Working…",
-      "locked": "Unlock your credential store in Credentials to edit AI settings.",
+      "locked": "Credentials are locked. Providers without secrets remain available.",
       "save": "Save",
       "test": "Test",
       "tested": "Connected",
@@ -1319,7 +1319,7 @@
       "save": "Save",
       "cancel": "Cancel",
       "loading": "Loading chats…",
-      "locked": "Unlock the credential vault to use the assistant.",
+      "locked": "This model needs credentials.",
       "chooseModel": "Choose an available model",
       "temporary": "New temporary chat",
       "ephemeral": "Temporary",
@@ -1405,7 +1405,11 @@
       "askHint": "Ask · No Redis tools",
       "agentHint": "Agent · Confirm each write",
       "reference": "Add context",
-      "queueHelp": "Send now stops the current reply and moves the selected message to the front."
+      "queueHelp": "Send now stops the current reply and moves the selected message to the front.",
+      "vaultLocked": "Credential vault locked",
+      "unlock": "Unlock",
+      "clearHistory": "Clear all history",
+      "confirmHistory": "Stop all tasks and delete all chats, including pinned and temporary chats? Usage statistics will stay. This cannot be undone."
     },
     "actions": {
       "connection": "Connection and database",

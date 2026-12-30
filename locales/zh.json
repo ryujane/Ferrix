@@ -1089,7 +1089,7 @@
       "unsaved": "离开后将丢失尚未保存的更改。",
       "saved": "已保存",
       "busy": "处理中…",
-      "locked": "请先在凭据设置中解锁，再编辑 AI 设置。",
+      "locked": "凭据已锁定，无需密钥的服务商仍可使用。",
       "save": "保存",
       "test": "测试",
       "tested": "连接成功",
@@ -1319,7 +1319,7 @@
       "save": "保存",
       "cancel": "取消",
       "loading": "正在加载对话…",
-      "locked": "请先解锁凭据保险库，再使用 AI 助手。",
+      "locked": "此模型需要凭据。",
       "chooseModel": "请选择可用模型",
       "temporary": "新建临时对话",
       "ephemeral": "临时",
@@ -1405,7 +1405,11 @@
       "askHint": "Ask · 不调用 Redis 工具",
       "agentHint": "Agent · 逐次确认写入",
       "reference": "添加上下文",
-      "queueHelp": "立即发送会停止当前回复，优先处理选中的消息。"
+      "queueHelp": "立即发送会停止当前回复，优先处理选中的消息。",
+      "vaultLocked": "凭据库已锁定",
+      "unlock": "去解锁",
+      "clearHistory": "清除全部历史",
+      "confirmHistory": "停止全部任务并删除所有对话（含置顶和临时对话）？用量统计将保留。此操作无法撤销。"
     },
     "actions": {
       "connection": "连接与数据库",

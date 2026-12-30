@@ -11,7 +11,7 @@ import { createLanguageSettings, interfaceLanguage, t } from "./i18n";
 import { createPreferences } from "./data/preferences";
 import { createAppUpdates } from "./data/app-updates";
 import { createWorkspaceHistory } from "./data/workspace-history";
-import { SettingsPage } from "./pages/settings/settings-page";
+import { SettingsPage, type SettingsTarget } from "./pages/settings/settings-page";
 import { HelpPage } from "./pages/help/help-page";
 import { createCredentialSettings } from "./data/credential-settings";
 import { createConnectionHub } from "./data/connections/connection-state";
@@ -49,7 +49,7 @@ function Application() {
   const pubsubVisited = signal(false);
   const monitoringVisited = signal(false);
   const keyTarget = signal<WorkspaceKeyTarget>();
-  const aiSettingsRequested = signal(false);
+  const settingsTarget = signal<SettingsTarget>();
   const dock = createAiDock(
     () => preferences.value().aiShortcuts.toggle,
     () => toast.error(t("ai.shell.widthError")),
@@ -81,9 +81,9 @@ function Application() {
     if (dock.layout().overlay) dock.close();
     navigate("keys");
   }
-  function openAiSettings() {
+  function openSettings(target: SettingsTarget) {
     dock.close();
-    aiSettingsRequested.set(true);
+    settingsTarget.set(target);
     navigate("settings");
   }
   const quitConfirm = signal<"quit" | "update">();
@@ -278,8 +278,8 @@ function Application() {
                   route === "overview" ? null : route === "settings" ? (
                   <SettingsPage
                     ai={ai}
-                    openAi={aiSettingsRequested()}
-                    onAiOpened={() => aiSettingsRequested.set(false)}
+                    requestedCategory={settingsTarget()}
+                    onCategoryOpened={() => settingsTarget.set(undefined)}
                     shortcutsEnabled={!dock.focused()}
                     preferences={preferences}
                     language={language}
@@ -303,7 +303,8 @@ function Application() {
             visible={dock.visible()}
             shortcuts={preferences.value().aiShortcuts}
             onClose={dock.close}
-            onSettings={openAiSettings}
+            onSettings={() => openSettings("ai")}
+            onUnlock={() => openSettings("credentials")}
             onOpenKey={context.onOpenKey}
             onInsertCommand={context.onInsertCommand}
             onOpenConsole={context.onOpenConsole}
