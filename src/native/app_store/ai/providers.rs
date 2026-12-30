@@ -1,6 +1,7 @@
 //! A provider owns one immutable vault generation. The envelope binds its
 //! secrets to the approved destination independently of editable SQLite data.
 use super::*;
+use crate::native::ai::transport::validate_credentials;
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -215,6 +216,12 @@ pub(super) fn resolve(
         .retain(|key| secret.headers.as_ref().is_some_and(|h| h.contains_key(key)));
     provider.has_api_key = secret.api_key.is_some();
     provider.proxy.has_password = secret.proxy_password.is_some();
+    validate_credentials(&provider, &secret)?;
+    if changed {
+        // A replacement or explicit clear must not let the previous value
+        // escape the vault as part of the new endpoint.
+        validate_credentials(&provider, &prior)?;
+    }
     let unchanged = !changed && secret == prior;
     Ok((AiResolvedProvider { provider, secret }, unchanged))
 }
