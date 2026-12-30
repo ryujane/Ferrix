@@ -405,3 +405,68 @@ pub(crate) enum AiEvent {
     Done,
     Cancelled,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn provider_secrets_are_not_metadata() {
+        let provider = AiProvider::default();
+        let mut metadata = to_value(&provider).unwrap();
+        assert!(metadata.get("secret").is_none());
+        metadata["apiKey"] = json!("synthetic");
+        assert!(from_value::<AiProvider>(metadata).is_err());
+        let input: AiProviderInput = from_value(json!({
+            "provider": provider,
+            "secret": { "apiKey": "", "headers": { "X-Test": "synthetic" } }
+        }))
+        .unwrap();
+        let secret = input.secret.unwrap();
+        assert_eq!(secret.api_key.as_deref(), Some(""));
+        assert!(secret.proxy_password.is_none());
+        assert_eq!(secret.headers.as_ref().unwrap()["X-Test"], "synthetic");
+    }
+
+    #[test]
+    fn events_preserve_request_identity_and_omit_missing_metrics() {
+        let event = AiEvent::Authorize {
+            request_id: "read".into(),
+            target_id: "db".into(),
+        };
+        assert_eq!(
+            to_value(event).unwrap(),
+            json!({"type":"authorize","requestId":"read","targetId":"db"})
+        );
+        assert_eq!(to_value(AiEvent::Done).unwrap(), json!({"type":"done"}));
+        let mut stats = AiStats::default();
+        let unknown = to_value(&stats).unwrap();
+        assert!(unknown.get("usage").is_none());
+        assert!(unknown.get("cost").is_none());
+        stats.usage = Some(AiUsage::default());
+        stats.cost = Some(0.0);
+        let known = to_value(stats).unwrap();
+        assert_eq!(known["usage"]["inputTokens"], 0);
+        assert_eq!(known["cost"], 0.0);
+    }
+
+    #[test]
+    fn session_keeps_history_sources_but_rejects_grants() {
+        let session = AiSession {
+            summary_providers: vec!["first".into(), "second".into()],
+            messages: vec![AiMessage {
+                provider_name: Some("Previous provider".into()),
+                model_name: Some("Previous model".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut stored = to_value(&session).unwrap();
+        assert_eq!(stored["summaryProviders"], json!(["first", "second"]));
+        assert_eq!(stored["messages"][0]["providerName"], "Previous provider");
+        assert_eq!(from_value::<AiSession>(stored.clone()).unwrap(), session);
+        stored["authorized"] = json!(true);
+        assert!(from_value::<AiSession>(stored).is_err());
+    }
+}
