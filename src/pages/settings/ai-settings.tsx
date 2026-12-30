@@ -1,4 +1,12 @@
-import { cleanup, Picker, Scroll, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  Picker,
+  type PickerModule,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Action } from "../../components/action";
 import { ErrorText, Hint, Segments } from "../../components/form-controls";
 import { aiClient } from "../../data/ai/client";
@@ -91,7 +99,9 @@ function Usage(props: { editor: Editor }) {
   );
 }
 
-function Transfer(props: { editor: Editor }) {
+type ConfigPicker = Pick<PickerModule, "pickFiles">;
+
+function Transfer(props: { editor: Editor; picker?: ConfigPicker }) {
   const e = props.editor;
   function exportFile() {
     void e.run(async () => {
@@ -102,7 +112,7 @@ function Transfer(props: { editor: Editor }) {
   }
   function importFile() {
     void e.run(async () => {
-      const [file] = await Picker.pickFiles({
+      const [file] = await (props.picker ?? Picker).pickFiles({
         filters: [{ name: "JSON", extensions: ["json"] }],
         maxSize: 5 * 1024 * 1024,
       });
@@ -147,6 +157,7 @@ interface AiSettingsProps {
   ai: SettingsState;
   onUnlock: () => void;
   registerLeave?: (leave: Editor["leave"]) => () => void;
+  picker?: ConfigPicker;
 }
 
 function SettingsContent(props: AiSettingsProps) {
@@ -198,7 +209,7 @@ function SettingsContent(props: AiSettingsProps) {
         <Usage editor={editor} />
       </If>
       <If when={tab() === "transfer"}>
-        <Transfer editor={editor} />
+        <Transfer editor={editor} picker={props.picker} />
       </If>
     </View>
   );
@@ -219,6 +230,7 @@ export function AiSettings(props: AiSettingsProps) {
           ai={props.ai}
           onUnlock={props.onUnlock}
           registerLeave={props.registerLeave}
+          picker={props.picker}
         />
       </If>
     </View>

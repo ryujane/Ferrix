@@ -1,9 +1,28 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, type PickerModule, signal, Text, View } from "nsh";
 import { Action } from "../../components/action";
 import { defaultAiPreferences, type AiProvider } from "../../data/ai/contract";
 import type { Editor, SettingsState } from "./ai-controls";
 import { newModel, newProvider } from "./ai-draft";
 import { AiSettings } from "./ai-settings";
+
+const config = '{"version":1,"providers":[]}';
+// NSH 0.9 AppKit always opens a real file chooser. Substitute only its result.
+const fixturePicker: Pick<PickerModule, "pickFiles"> = {
+  async pickFiles() {
+    const file = new File([config], "settings.json", {
+      type: "application/json",
+    });
+    return [
+      {
+        file,
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        status: "read",
+      },
+    ];
+  },
+};
 
 // Only record presence/absence. No test reaches the network or a real vault.
 function Fixture() {
@@ -20,6 +39,7 @@ function Fixture() {
   const providers = signal<AiProvider[]>([original, local]);
   const locked = signal(false);
   const visible = signal(true);
+  const useOnPick = signal(false);
   let leave: Editor["leave"] | undefined;
   const preferences = signal(defaultAiPreferences);
   const result = signal("idle");
@@ -71,8 +91,8 @@ function Fixture() {
     async exportData() {
       throw new Error("No file writes in tests");
     },
-    async importData() {
-      result.set("imported");
+    async importData(json) {
+      result.set(json === config ? "imported" : "wrong file");
       return true;
     },
   };
@@ -81,6 +101,7 @@ function Fixture() {
       <If when={visible()}>
         <AiSettings
           ai={ai}
+          picker={useOnPick() ? undefined : fixturePicker}
           registerLeave={(guard) => {
             leave = guard;
             return () => {
@@ -93,6 +114,11 @@ function Fixture() {
           }}
         />
       </If>
+      <Action
+        testID="fixture-on-pick"
+        label="Use test picker"
+        onPress={() => useOnPick.set(true)}
+      />
       <Action
         testID="fixture-panel-unlock"
         label="Panel unlock"
