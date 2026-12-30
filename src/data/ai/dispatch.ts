@@ -9,6 +9,7 @@ import type {
   AiRequest,
   AiScope,
   AiSession,
+  AiTool,
 } from "./contract";
 import { checkAttachments, context, id } from "./conversation";
 import type { AiQueued, AiRun } from "./state-api";
@@ -38,6 +39,8 @@ type Task = {
   view: AiRun;
   runId?: string;
   stopped?: boolean;
+  cancellation?: Promise<void>;
+  approved?: AiTool;
   finished?: Promise<void>;
 };
 const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 40));
@@ -114,6 +117,11 @@ export function createDispatch(host: Host) {
       case "usage":
         return { ...m, usage: event.usage, cost: event.cost };
       case "tool": {
+        if (
+          event.tool.id === t.approved?.id &&
+          !["pending", "running"].includes(event.tool.status)
+        )
+          t.approved = undefined;
         const tools = [...(m.tools ?? [])];
         const index = tools.findIndex((tool) => tool.id === event.tool.id);
         tools[index < 0 ? tools.length : index] = event.tool;
@@ -139,6 +147,14 @@ export function createDispatch(host: Host) {
     return m;
   }
 
+  function cancel(t: Task) {
+    if (t.runId && !t.cancellation)
+      t.cancellation = client.cancel(t.runId).catch((cause) => {
+        fail("failed", cause);
+      });
+    return t.cancellation;
+  }
+
   async function stream(
     t: Task,
     request: AiRequest,
@@ -159,11 +175,25 @@ export function createDispatch(host: Host) {
     };
     try {
       t.runId = await client.start(request);
-      if (t.stopped) await client.cancel(t.runId);
-      while (!t.stopped && reply.status === "streaming") {
+      let drainUntil = 0;
+      while (reply.status === "streaming") {
+        if (t.stopped) {
+          await cancel(t);
+          drainUntil ||= Date.now() + 5000;
+          if (Date.now() >= drainUntil) break;
+        }
         const events = await client.poll(t.runId);
-        if (t.stopped) break;
         for (const event of events) {
+          // After stop the only relevant output is the final tool state or
+          // terminal event. A write may have reached Redis before cancellation.
+          if (
+            t.stopped &&
+            event.type !== "tool" &&
+            event.type !== "error" &&
+            event.type !== "done" &&
+            event.type !== "cancelled"
+          )
+            continue;
           reply = consume(t, reply, event);
           if (reply.status !== "streaming") break;
         }
@@ -171,15 +201,29 @@ export function createDispatch(host: Host) {
         if (reply.status === "streaming") await wait();
       }
     } catch (cause) {
-      if (t.runId) await client.cancel(t.runId).catch(() => {});
+      if (t.runId && !t.stopped) await cancel(t);
       if (!t.stopped)
         reply = { ...reply, status: "error", error: fail("failed", cause) };
     } finally {
+      if (t.cancellation) await t.cancellation;
+      t.cancellation = undefined;
       t.runId = undefined;
       publish(t, { event: undefined });
       void targets.revoke(sid, undefined, true);
     }
-    if (t.stopped) reply = { ...reply, status: "cancelled" };
+    if (t.approved && reply.status !== "done") {
+      reply = consume(t, reply, {
+        type: "tool",
+        tool: { ...t.approved, status: "unknown" },
+      });
+      reply = {
+        ...reply,
+        status: "error",
+        error: fail("failed", { code: "WRITE_OUTCOME_UNKNOWN" }),
+      };
+    }
+    if (t.stopped && reply.status !== "error")
+      reply = { ...reply, status: "cancelled" };
     reply = { ...reply, durationMs: Date.now() - reply.createdAt };
     show(true);
     if (!visible && reply.status === "error") fail("failed");
@@ -321,8 +365,12 @@ export function createDispatch(host: Host) {
       fail("failed", cause);
     } finally {
       if (!success && !t.stopped) paused.add(sid);
-      if (!consumed && !job.command && !job.summary && get(sid) && !t.stopped)
-        waiting.set([job, ...waiting()]);
+      const latest = get(sid);
+      if (!consumed && !job.command && !job.summary && latest) {
+        if (!latest.draft && !latest.draftAttachments.length)
+          update(sid, { draft: job.text, draftAttachments: job.attachments });
+        else if (paused.has(sid)) waiting.set([job, ...waiting()]);
+      }
       active.set(active().filter((entry) => entry !== t));
       if (!s.temporary && consumed) host.refreshStats();
       pump();
@@ -366,14 +414,15 @@ export function createDispatch(host: Host) {
   }
 
   function stop(sid: string, discard = false) {
-    paused.add(sid);
-    if (discard) waiting.set(waiting().filter((j) => j.sessionId !== sid));
+    if (discard) {
+      waiting.set(waiting().filter((j) => j.sessionId !== sid));
+      paused.delete(sid);
+    } else if (queue(sid).length || task(sid)) paused.add(sid);
     const t = task(sid);
     if (!t || t.stopped) return t?.finished;
     t.stopped = true;
     publish(t, { event: undefined });
-    if (t.runId)
-      void client.cancel(t.runId).catch((cause) => fail("failed", cause));
+    if (t.runId) void cancel(t);
     return t.finished;
   }
 
@@ -399,6 +448,7 @@ export function createDispatch(host: Host) {
     try {
       if (event.type === "approve" && typeof answer === "boolean") {
         publish(t, { event: undefined });
+        if (answer && event.tool.risk !== "read") t.approved = event.tool;
         await client.approve(run, requestId, answer);
       } else if (event.type === "budget" && answer === "resume") {
         publish(t, { event: undefined });

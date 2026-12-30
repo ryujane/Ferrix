@@ -19,6 +19,7 @@ export function createHistory(
   const loading = signal(true);
   const get = (sid: string) => sessions().find((s) => s.id === sid);
   const drafts = new Map<string, ReturnType<typeof setTimeout>>();
+  let cleared = false;
   let chain: Promise<unknown> = Promise.resolve();
 
   function write(
@@ -101,6 +102,7 @@ export function createHistory(
   }
 
   function clear() {
+    cleared = true;
     for (const sid of drafts.keys()) cancelDraft(sid);
     sessions.set([]);
     return write(() => client.clearHistory());
@@ -109,6 +111,7 @@ export function createHistory(
   function load() {
     return write(async () => {
       const snapshot = await client.load();
+      if (cleared) return snapshot;
       const restored = snapshot.sessions
         .filter((s) => !s.temporary && !get(s.id))
         .map((s) => ({
