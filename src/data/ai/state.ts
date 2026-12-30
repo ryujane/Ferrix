@@ -127,10 +127,11 @@ export function createAiState(
   function clear() {
     const s = current();
     if (!s) return;
+    const bound = s.targets.filter((item) => targets.bound(s.id, item.id));
     void release(s);
     history.remove(s.id);
     const fresh = {
-      ...conversation(preferences(), [], s.temporary),
+      ...conversation(preferences(), s.targets, s.temporary),
       providerId: s.providerId,
       model: s.model,
       instructions: s.instructions,
@@ -138,6 +139,7 @@ export function createAiState(
     };
     history.add(fresh);
     selected.set(fresh.id);
+    if (!locked()) for (const item of bound) targets.bind(fresh.id, item);
   }
 
   async function clearHistory() {
