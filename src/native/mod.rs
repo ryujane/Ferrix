@@ -16,7 +16,7 @@ mod redis;
 mod security;
 mod value_codec;
 mod version;
-pub(crate) use ai::engine::AiChat;
+pub(crate) use ai::{AiFiles, engine::AiChat, policy::AiPreview};
 pub(crate) use app_store::AppStore;
 pub(crate) use app_store::ai::AiStore;
 pub(crate) use key_inventory::KeyInventory;

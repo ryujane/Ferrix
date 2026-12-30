@@ -5,8 +5,9 @@
 
 mod native;
 use native::{
-    AiChat, AiStore, AppStore, CredentialSettings, KeyInventory, KeyRows, Redis, RedisConsole,
-    RedisHashScan, RedisKeyScan, RedisPubSub, RedisSession, RedisSetScan, ValueCodec, Version,
+    AiChat, AiFiles, AiPreview, AiStore, AppStore, CredentialSettings, KeyInventory, KeyRows,
+    Redis, RedisConsole, RedisHashScan, RedisKeyScan, RedisPubSub, RedisSession, RedisSetScan,
+    ValueCodec, Version,
 };
 use nsh_core::prelude::*;
 
@@ -20,6 +21,8 @@ fn register_native(registry: &mut Registry) {
         .module::<AppStore>()
         .module::<AiStore>()
         .module::<AiChat>()
+        .module::<AiPreview>()
+        .module::<AiFiles>()
         .module::<CredentialSettings>()
         .module::<Redis>()
         .module::<ValueCodec>()
