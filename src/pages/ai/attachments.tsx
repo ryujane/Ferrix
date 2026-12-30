@@ -72,9 +72,12 @@ async function importFiles(
     });
 }
 
-export function addAttachment(ai: AiState) {
+export function addAttachment(
+  ai: AiState,
+  picker: Pick<typeof Picker, "pickFiles"> = Picker,
+) {
   return importFiles(ai, async () => {
-    const files = await Picker.pickFiles({
+    const files = await picker.pickFiles({
       multiple: true,
       limit: maxFiles,
       maxSize: maxBytes,
