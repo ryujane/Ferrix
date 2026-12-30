@@ -130,8 +130,8 @@ export interface AiStats {
   model: string;
   period: "today" | "month" | "total";
   requests: number;
-  usage: AiUsage;
-  cost: number;
+  usage?: AiUsage;
+  cost?: number;
 }
 
 // Metadata only. Live Redis handles and authority never survive a reload.
@@ -179,7 +179,9 @@ export interface AiMessage {
   content: string;
   createdAt: number;
   providerId?: string;
+  providerName?: string;
   model?: string;
+  modelName?: string;
   attachments?: AiAttachment[];
   context?: AiContext[];
   reasoning?: string;

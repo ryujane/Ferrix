@@ -149,8 +149,10 @@ pub(crate) struct AiStats {
     pub model: String,
     pub period: String,
     pub requests: u64,
-    pub usage: AiUsage,
-    pub cost: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AiUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Debug, Serialize, Default)]
@@ -190,6 +192,8 @@ pub(crate) struct AiTool {
     pub target_id: String,
     pub name: String,
     pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
@@ -215,7 +219,11 @@ pub(crate) struct AiMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<AiAttachment>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,6 +284,8 @@ pub(crate) struct AiRequest {
     pub model: String,
     pub mode: String,
     pub purpose: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
     pub temporary: bool,
     pub targets: Vec<AiTarget>,
     pub messages: Vec<AiMessage>,
