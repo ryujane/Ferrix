@@ -1,6 +1,7 @@
 import { List, Scroll, signal, Text, token, View, windowSize } from "nsh";
 import { Button, Select } from "nsh/base";
 import { Modal } from "../../components/modal";
+import { actionT, type AiContextActions } from "../../data/ai/context";
 import { Action } from "../../components/action";
 import { useClipboardCopy } from "../../utils/clipboard";
 import { createAnalysisState } from "./analysis-state";
@@ -29,6 +30,7 @@ const percent = (part: string, total: string) =>
     : Number((BigInt(part) * 10000n) / BigInt(total)) / 100;
 
 export function AnalysisDialog(props: {
+  context?: AiContextActions;
   session: DatabaseAnalysisSession;
   name: string;
   endpoint: string;
@@ -49,6 +51,17 @@ export function AnalysisDialog(props: {
     !!result()?.measured ||
     (!!result()?.databases.length &&
       result()!.databases.every((database) => database.memoryAvailable));
+  function analyzeMemory() {
+    const snapshot = result();
+    if (!snapshot || state.busy()) return;
+    const { scope, status, visited, measured, memoryBytes, types, databases } = snapshot;
+    const prepared = props.context?.quick("memory", {
+      connection: props.name, scope, status, visited, measured, memoryBytes, types,
+      databaseCount: databases.length,
+      databases: databases.slice(0, 32),
+    }, "memoryPrompt");
+    if (prepared) props.onClose();
+  }
   void state.start();
   return (
     <Modal
@@ -111,6 +124,16 @@ export function AnalysisDialog(props: {
               </Text>
             )}
           />
+          {props.context && (
+            <Action
+              testID="analysis-ai-memory"
+              label={actionT("analyzeMemory")}
+              icon="zap"
+              compact
+              disabled={!result() || state.busy()}
+              onPress={analyzeMemory}
+            />
+          )}
           <Action
             testID="analysis-stop"
             label={a("stop")}

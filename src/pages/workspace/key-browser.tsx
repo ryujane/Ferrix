@@ -11,6 +11,8 @@ import {
 } from "nsh";
 import { Input, Select } from "nsh/base";
 import { KeyRows } from "ferrix/native";
+import { actionT, type AiContextActions } from "../../data/ai/context";
+import { keySummary } from "./ai-actions";
 import { Action } from "../../components/action";
 import { Icon } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
@@ -21,6 +23,8 @@ import { workspaceT as w } from "./workspace-text";
 
 export function KeyBrowser(props: {
   active?: boolean;
+  context?: AiContextActions;
+  connectionName?: string;
   state: WorkspaceState;
   separator: string;
   onOpenKey: (key: Uint8Array) => void;
@@ -34,6 +38,48 @@ export function KeyBrowser(props: {
   const grouped = signal(true);
   const visibleKeys = signal<VisibleKeys>();
   const copy = useClipboardCopy();
+  const comparison = signal<string[]>([]);
+  effect(() => {
+    state.database();
+    comparison.set([]);
+  });
+  function toggleComparison(id: string) {
+    const ids = comparison();
+    if (ids.includes(id)) comparison.set(ids.filter((item) => item !== id));
+    else if (state.keyById(id)) comparison.set([...ids, id]);
+  }
+  const selection = computed(() =>
+    comparison().flatMap((id) => {
+      const entry = state.keyById(id);
+      return entry && !entry.uncertain ? [entry] : [];
+    }),
+  );
+  function addKeys(ids: string[], prompt?: string) {
+    if (state.switching()) return;
+    const keys = ids.flatMap((id) => {
+      const entry = state.keyById(id);
+      const tab = state.tabs().find((item) => item.id === id);
+      if (entry?.uncertain || tab?.uncertain) return [];
+      return entry || tab ? [keySummary(entry ?? tab!, tab?.info)] : [];
+    });
+    if (keys.length !== ids.length || !keys.length) return;
+    props.context?.quick(keys.length > 1 ? "keys" : "key", {
+      connection: props.connectionName, database: state.database(), keys,
+    }, prompt);
+  }
+  props.context?.register(() => {
+    if (!props.context?.isCurrent(state.session) || state.switching()) return [];
+    const tab = state.active();
+    const ids = selection().map((entry) => entry.id);
+    const refs = [];
+    if (tab && !tab.uncertain) refs.push({
+      id: "key", label: actionT("key"), add: () => addKeys([tab.id]),
+    });
+    if (ids.length) refs.push({
+      id: "keys", label: actionT("selected", { count: ids.length }), add: () => addKeys(ids),
+    });
+    return refs;
+  });
 
   effect(() => {
     const separator = props.separator;
@@ -128,7 +174,33 @@ export function KeyBrowser(props: {
           />
         </View>
       </View>
+      {props.context && comparison().length > 0 && (
+        <View class="px-2 py-1 gap-1 border-b border-border/50">
+          <Text class="text-(--text-size-10) font-mono text-muted-foreground line-clamp-2">
+            {selection().map((entry) => entry.name || w("emptyKey")).join(", ")}
+          </Text>
+          <View class="flex-row items-center gap-1">
+            <Action
+              testID="workspace-ai-compare"
+              label={actionT("compare", { count: selection().length })}
+              icon="zap"
+              compact
+              disabled={selection().length < 2 || state.switching()}
+              onPress={() => addKeys(selection().map((entry) => entry.id), "comparePrompt")}
+            />
+            <IconButton
+              testID="workspace-ai-clear"
+              label={w("clear")}
+              icon="close"
+              size={24}
+              onPress={() => comparison.set([])}
+            />
+          </View>
+        </View>
+      )}
       <KeyRows
+        onAiKey={({ id, analyze }) => addKeys([id], analyze ? "keyPrompt" : undefined)}
+        onCompareKey={({ id }) => toggleComparison(id)}
         inventory={state.keyTreeInventory()}
         onVisibleKeysChanged={visibleKeys.set}
         onOpenKey={({ key }) => props.onOpenKey(key)}

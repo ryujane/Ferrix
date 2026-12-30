@@ -1,5 +1,7 @@
-import { computed, platform, signal, Scroll, Text, token, View } from "nsh";
+import { computed, effect, platform, signal, Scroll, Text, token, View } from "nsh";
 import { Editor, Input, type EditorDecoration, type EditorRef } from "nsh/base";
+import { actionT, type AiContextActions } from "../../data/ai/context";
+import { keySummary, selectedValue } from "./ai-actions";
 import { Action } from "../../components/action";
 import { Icon } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
@@ -59,6 +61,8 @@ export function KeyInspector(props: {
   state: WorkspaceState;
   onAction: (action: InspectorAction, id: string, value?: string) => void;
   active?: boolean;
+  context?: AiContextActions;
+  connectionName?: string;
 }) {
   const state = props.state,
     wrap = signal(false);
@@ -113,6 +117,29 @@ export function KeyInspector(props: {
       : format() === "table"
         ? tableView(value())
         : value();
+  });
+  const selection = signal("");
+  effect(() => {
+    state.activeId();
+    shown();
+    selection.set("");
+  });
+  function addValue(selected: boolean) {
+    const current = tab();
+    if (!current || current.uncertain || format() === "hex" || loading() || error() || binary()) return;
+    const text = selected ? selection() : value();
+    if (!text) return;
+    props.context?.quick(selected ? "selection" : "json", {
+      connection: props.connectionName,
+      database: state.database(),
+      ...keySummary(current, current.info),
+      argv: current.json?.query ? ["JSON.GET", current.name, current.json.query.path] : undefined,
+      value: text,
+    }, selected ? undefined : "jsonPrompt", selected ? value() : undefined);
+  }
+  props.context?.register(() => {
+    if (!props.context?.isCurrent(state.session) || format() === "hex" || !selection() || binary()) return [];
+    return [{ id: "selection", label: actionT("selection"), add: () => addValue(true) }];
   });
   const folds = computed(() => (format() === "json" ? jsonFolds(shown()) : []));
   const decorations = computed<EditorDecoration[]>(() =>
@@ -346,6 +373,16 @@ export function KeyInspector(props: {
               disabled={!editable()}
               onPress={() => state.transform(true)}
             />
+            {props.context && (selection() || validJson()) && format() !== "hex" && !binary() && (
+              <IconButton
+                testID="workspace-ai-value"
+                label={actionT(selection() ? "addSelection" : "optimize")}
+                icon="zap"
+                size={26}
+                disabled={loading() || !!error() || tab()?.uncertain}
+                onPress={() => addValue(!!selection())}
+              />
+            )}
             <IconButton
               testID="workspace-copy"
               label={w("copy")}
@@ -445,6 +482,9 @@ export function KeyInspector(props: {
               testID="workspace-value-editor"
               accessibilityLabel={w("valueEditor")}
               value={shown()}
+              onSelectionChange={({ selections }) =>
+                selection.set(selectedValue(shown(), selections[0]))
+              }
               onChange={({ value }) => {
                 if (editable()) state.edit(value);
               }}

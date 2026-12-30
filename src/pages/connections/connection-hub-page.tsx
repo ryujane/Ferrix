@@ -20,6 +20,7 @@ import {
   Popover,
   Sheet,
 } from "nsh/base";
+import { actionT, type AiContextActions } from "../../data/ai/context";
 import { Action } from "../../components/action";
 import { Icon, type IconName } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
@@ -48,6 +49,8 @@ import type { SlowlogSession } from "./slowlog-state";
 
 export function ConnectionHubPage(props: {
   hub: ConnectionHub;
+  shortcutsEnabled?: boolean;
+  context?: AiContextActions;
   onOpenWorkspace: () => void;
   openSlowlogSession?: (config: Config) => Promise<SlowlogSession>;
 }) {
@@ -61,6 +64,15 @@ export function ConnectionHubPage(props: {
     deleting = signal<SavedConnection>(),
     closing = signal<SavedConnection>();
   const slowlogConnection = signal<SavedConnection>();
+  const lastSlowlog = signal<object>();
+  props.context?.register(() => {
+    const snapshot = lastSlowlog();
+    return snapshot ? [{
+      id: "slowlog",
+      label: actionT("slowlog"),
+      add: () => props.context?.quick("slowlog", snapshot),
+    }] : [];
+  });
   const managerCreate = signal(false);
   const detailOpen = signal(false),
     mobileSidebar = signal(false),
@@ -173,11 +185,17 @@ export function ConnectionHubPage(props: {
     !!slowlogConnection() ||
     mobileSidebar();
   const modalOpen = () => dialogOpen() || detailOpen();
-  keymap.bind("mod+k", () => {
-    if (!modalOpen()) searchInput?.focus();
-  });
-  keymap.bind("mod+n", () => {
-    if (!modalOpen() && hub.available()) add();
+  effect(() => {
+    if (props.shortcutsEnabled === false) return;
+    const unbind = keymap.bind({
+      "mod+k": () => {
+        if (!modalOpen()) searchInput?.focus();
+      },
+      "mod+n": () => {
+        if (!modalOpen() && hub.available()) add();
+      },
+    });
+    return unbind;
   });
   for (const [key, delta] of [
     ["down", 1],
@@ -186,7 +204,7 @@ export function ConnectionHubPage(props: {
     keymap.bind(
       key,
       () => {
-        if (modalOpen() || !focusedRow()) return;
+        if (props.shortcutsEnabled === false || modalOpen() || !focusedRow()) return;
         const rows = groups().flatMap((g) =>
           collapsed().includes(g.id) ? [] : g.connections,
         );
@@ -203,7 +221,7 @@ export function ConnectionHubPage(props: {
   keymap.bind(
     "enter",
     () => {
-      if (!modalOpen() && focusedRow() && active())
+      if (props.shortcutsEnabled !== false && !modalOpen() && focusedRow() && active())
         void connect(copyConnection(active()!));
     },
     { when: "notEditing", passThrough: true },
@@ -413,6 +431,17 @@ export function ConnectionHubPage(props: {
           <View class="flex-1">
             <ErrorText message={hub.error()} />
           </View>
+          {props.context && (
+            <Action
+              testID="hub-ai-error"
+              label={actionT("diagnose")}
+              icon="zap"
+              compact
+              onPress={() => props.context?.quick("connectionError", {
+                error: hub.error(),
+              }, "connectionPrompt")}
+            />
+          )}
           <Action label={hubT("reload")} onPress={() => void hub.reload()} />
           <IconButton
             label={hubT("close")}
@@ -916,6 +945,8 @@ export function ConnectionHubPage(props: {
       )}
       <If when={!!slowlogConnection()}>
         <SlowlogDialog
+          context={props.context}
+          onSummary={lastSlowlog.set}
           connection={slowlogConnection()!}
           openSession={async (id) => {
             const { config } = await hub.loadConnection(id);
@@ -931,6 +962,7 @@ export function ConnectionHubPage(props: {
       </If>
       {editor() && (
         <ConnectionDialog
+          context={props.context}
           hub={hub}
           value={editor()!.value}
           editing={editor()!.editing}
