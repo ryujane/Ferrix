@@ -643,3 +643,66 @@ fn known_secrets_cannot_be_saved_as_unmarked_url_segments() {
         assert!(validate_credentials(&p.provider, &p.secret).is_err());
     }
 }
+
+#[test]
+fn embedded_short_credentials_are_rejected_before_storage_even_when_encoded() {
+    let mut p = provider("openai");
+    p.secret.api_key = Some("qaX731".into());
+    p.secret.proxy_password = Some("px2".into());
+    p.secret.headers = Some([("X-Project".into(), "ab".into())].into());
+    for address in [
+        "http://127.0.0.1:8123/tenant-qaX731/v1",
+        "https://example.invalid/qaX731-suffix/v1",
+        "https://example.invalid/xqaX731y/v1",
+        "https://example.invalid/tenant-%71aX731/v1",
+        "https://example.invalid/tenant-%2571aX731/v1",
+        "https://example.invalid/prefixpx2suffix",
+        "https://example.invalid/xaby",
+        "https://edge-qaX731.example.invalid/v1",
+    ] {
+        p.provider.base_url = address.into();
+        assert!(
+            validate_credentials(&p.provider, &p.secret).is_err(),
+            "{address}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_short_proxy_passwords_do_not_match_standard_version_or_loopback_port() {
+    let mut p = provider("openai");
+    for address in [
+        "https://api.example.invalid/v1",
+        "http://127.0.0.1:8123/v1/",
+    ] {
+        p.provider.base_url = address.into();
+        for password in ["a", "v", "1", "v1", "123"] {
+            p.secret.proxy_password = Some(password.into());
+            validate_credentials(&p.provider, &p.secret).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn leaked_short_key_stops_both_probe_and_discovery_before_connecting() {
+    let server = listener().await;
+    let mut p = local(&server, "openai");
+    p.provider.auth = "bearer".into();
+    p.secret.api_key = Some("qaX731".into());
+    let base = p.provider.base_url.clone();
+    let cancel = CancellationToken::new();
+    for path in ["/tenant-qaX731/v1", "/tenant-%71aX731/v1"] {
+        p.provider.base_url = format!("{base}{path}");
+        let probe = test_provider(&p, &model(), &cancel).await.unwrap_err();
+        let discovery = list_models(&p, &cancel).await.unwrap_err();
+        for error in [probe, discovery] {
+            assert_eq!(error.code(), Some("AI_INVALID_PROVIDER"));
+            assert!(!error.message().contains("qaX731"));
+        }
+    }
+    assert!(
+        timeout(Duration::from_millis(30), server.accept())
+            .await
+            .is_err()
+    );
+}
