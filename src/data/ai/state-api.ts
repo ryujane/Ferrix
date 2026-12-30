@@ -51,6 +51,7 @@ export interface AiState {
 
   sessions(query?: string): AiSession[];
   current(): AiSession | undefined;
+  ensure(): AiSession;
   create(temporary?: boolean): AiSession;
   select(id: string): void;
   pin(id: string, pinned: boolean): void;
@@ -68,7 +69,7 @@ export interface AiState {
   setInstructions(text: string): void;
   setParameters(parameters: AiParameters): void;
   context(): { tokens: number; limit: number; ratio: number };
-  totals(sessionId?: string): { usage: AiUsage; cost: number };
+  totals(sessionId?: string): { usage?: AiUsage; cost?: number };
   compact(): void;
   connections(): { id: string; name: string; database: number }[];
   bind(connectionId: string, database: number): void;
@@ -83,6 +84,7 @@ export interface AiState {
   attachments(): AiAttachment[];
   attach(attachment: AiAttachment): boolean;
   detach(id: string): void;
+  command(targetId: string, command: string): void;
   send(text?: string): void;
   run(sessionId?: string): AiRun | undefined;
   stop(sessionId?: string): void;
