@@ -41,7 +41,9 @@ export interface AiQueued {
 // All getters are reactive. Session arguments default to the selected session.
 export interface AiState {
   loading(): boolean;
-  locked(): boolean;
+  vaultLocked(): boolean;
+  // Whether this provider (default: the selected one) needs an unlock.
+  locked(provider?: AiProvider): boolean;
   error(): string;
   clearError(): void;
   running(): number;
