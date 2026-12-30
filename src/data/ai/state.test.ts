@@ -446,3 +446,84 @@ test("AI waits for cancellation and retains unknown Redis write outcomes", async
   expect(reply.error).toBe("unconfirmed");
   await ai.shutdown();
 });
+
+test("AI send now preserves an interrupted prompt separately from a newer draft", async () => {
+  const { ai, events, requests } = await fixture();
+  ai.create();
+  events[0] = [{ type: "delta", text: "x".repeat(2000) }, done];
+  ai.send("first");
+  await until(() => !ai.running());
+  ai.attach({
+    id: "note",
+    kind: "text",
+    name: "x.txt",
+    mimeType: "text/plain",
+    data: "x",
+    size: 1,
+  });
+  ai.send("A");
+  await until(() => requests[1]?.purpose === "summary");
+  ai.send("B");
+  ai.setDraft("C");
+  events[2] = [{ type: "delta", text: "compact" }, done];
+  events[3] = [done];
+  ai.sendNow(ai.queue()[0].id);
+  await until(() => !ai.running());
+  expect(requests.length).toBe(4);
+  expect(requests[3].messages.at(-1)?.content).toBe("B");
+  expect(ai.current()?.draft).toBe("C");
+  expect(ai.queue()[0]?.text).toBe("A");
+  expect(ai.queue()[0]?.attachments[0].id).toBe("note");
+  events[4] = [done];
+  ai.sendNow(ai.queue()[0].id);
+  await until(() => !ai.running());
+  expect(requests[4].messages.at(-1)?.content).toBe("A");
+  expect(ai.current()?.draft).toBe("C");
+  await ai.shutdown();
+});
+
+test("AI titles and manual summaries have no tools and a flushed draft can be edited after shutdown", async () => {
+  const { ai, events, requests, writes } = await fixture();
+  await ai.savePreferences({
+    ...ai.preferences(),
+    autoTitle: true,
+    autoCompact: false,
+  });
+  const s = ai.create();
+  ai.setInstructions("answer briefly");
+  ai.setParameters({ temperature: 0 });
+  ai.setMode("agent");
+  events[0] = [{ type: "delta", text: "response" }, done];
+  events[1] = [{ type: "delta", text: "generated" }, done];
+  ai.send("sample");
+  await until(() => !ai.running());
+  expect(ai.current()?.title).toBe("generated");
+  expect(requests[0].instructions).toBe("answer briefly");
+  expect(requests[0].parameters?.temperature).toBe(0);
+  events[2] = [{ type: "delta", text: "manual" }, done];
+  ai.compact();
+  await until(() => !ai.running());
+  expect(requests.map((r) => r.purpose)).toEqual(["chat", "title", "summary"]);
+  expect(
+    requests.slice(1).every((r) => r.mode === "ask" && r.targets.length === 0),
+  ).toBe(true);
+  ai.rename(s.id, "chosen");
+  ai.pin(s.id, true);
+  ai.create();
+  expect(ai.sessions("SAMPLE")[0].title).toBe("chosen");
+  expect(ai.sessions()[0].id).toBe(s.id);
+  ai.select(s.id);
+  expect(ai.exportSession("md").includes("response")).toBe(true);
+  expect(JSON.parse(ai.exportSession("json")).summary).toBe("manual");
+  ai.setDraft("before");
+  await Promise.all([ai.shutdown(), ai.shutdown()]);
+  expect(writes.at(-1)?.draft).toBe("before");
+  ai.setMode("ask");
+  events[3] = [done];
+  ai.send();
+  await until(() => !ai.running());
+  expect(requests[3].messages.at(-1)?.content).toBe("before");
+  ai.setDraft("after");
+  await ai.shutdown();
+  expect(writes.at(-1)?.draft).toBe("after");
+});

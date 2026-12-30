@@ -19,6 +19,7 @@ export function createHistory(
   const loading = signal(true);
   const get = (sid: string) => sessions().find((s) => s.id === sid);
   const drafts = new Map<string, ReturnType<typeof setTimeout>>();
+  const pending = new Map<string, AiSession>();
   let cleared = false;
   let chain: Promise<unknown> = Promise.resolve();
 
@@ -68,9 +69,16 @@ export function createHistory(
     cancelDraft(sid);
     const session = get(sid);
     if (!session || session.temporary) return;
-    void write(async () => {
-      if (get(sid)) return client.saveSession(session);
-    });
+    // A single UI action can append a turn and clear its draft together.
+    // Only serialize the latest version, especially for large attachments.
+    const scheduled = pending.has(sid);
+    pending.set(sid, session);
+    if (!scheduled)
+      void write(async () => {
+        const latest = pending.get(sid);
+        pending.delete(sid);
+        if (latest && get(sid)) return client.saveSession(latest);
+      });
   }
 
   function update(sid: string, patch: Partial<AiSession>, persist = true) {
@@ -95,6 +103,7 @@ export function createHistory(
 
   function remove(sid: string) {
     cancelDraft(sid);
+    pending.delete(sid);
     const session = get(sid);
     sessions.set(sessions().filter((s) => s.id !== sid));
     if (session && !session.temporary)
@@ -103,6 +112,7 @@ export function createHistory(
 
   function clear() {
     cleared = true;
+    pending.clear();
     for (const sid of drafts.keys()) cancelDraft(sid);
     sessions.set([]);
     return write(() => client.clearHistory());

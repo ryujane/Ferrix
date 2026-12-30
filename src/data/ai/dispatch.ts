@@ -31,6 +31,7 @@ interface Host {
 type Job = AiQueued & {
   sessionId: string;
   summary?: boolean;
+  held?: boolean;
   command?: string[];
   targetId?: string;
 };
@@ -224,7 +225,7 @@ export function createDispatch(host: Host) {
     }
     if (t.stopped && reply.status !== "error")
       reply = { ...reply, status: "cancelled" };
-    reply = { ...reply, durationMs: Date.now() - reply.createdAt };
+    reply = { ...reply, durationMs: Math.max(0, Date.now() - reply.createdAt) };
     show(true);
     if (!visible && reply.status === "error") fail("failed");
     return reply;
@@ -357,8 +358,7 @@ export function createDispatch(host: Host) {
         !job.summary &&
         !s.messages.length &&
         !latest.title &&
-        host.preferences().autoTitle &&
-        !queue(sid).length
+        host.preferences().autoTitle
       )
         await perform(t, latest, "title");
     } catch (cause) {
@@ -369,7 +369,11 @@ export function createDispatch(host: Host) {
       if (!consumed && !job.command && !job.summary && latest) {
         if (!latest.draft && !latest.draftAttachments.length)
           update(sid, { draft: job.text, draftAttachments: job.attachments });
-        else if (paused.has(sid)) waiting.set([job, ...waiting()]);
+        else {
+          // Do not overwrite a newer draft or automatically dispatch the
+          // interrupted message behind an explicitly prioritized one.
+          waiting.set([...waiting(), { ...job, held: true }]);
+        }
       }
       active.set(active().filter((entry) => entry !== t));
       if (!s.temporary && consumed) host.refreshStats();
@@ -382,7 +386,7 @@ export function createDispatch(host: Host) {
   function pump() {
     while (active().length < 3) {
       const job = waiting().find(
-        (j) => !task(j.sessionId) && !paused.has(j.sessionId),
+        (j) => !j.held && !task(j.sessionId) && !paused.has(j.sessionId),
       );
       if (!job) break;
       waiting.set(waiting().filter((j) => j !== job));
@@ -431,7 +435,10 @@ export function createDispatch(host: Host) {
     if (!job || !valid(get(sid)!, job)) return;
     void stop(sid);
     paused.delete(sid);
-    waiting.set([job, ...waiting().filter((j) => j !== job)]);
+    waiting.set([
+      { ...job, held: false },
+      ...waiting().filter((j) => j !== job),
+    ]);
     pump();
   }
 
@@ -444,6 +451,8 @@ export function createDispatch(host: Host) {
     const event = t?.view.event;
     if (!t?.runId || t.stopped || !event || event.requestId !== requestId)
       return;
+    const session = get(sid);
+    if (!session || host.blocked(session)) return;
     const run = t.runId;
     try {
       if (event.type === "approve" && typeof answer === "boolean") {
