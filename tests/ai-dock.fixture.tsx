@@ -1,10 +1,12 @@
 import { mount, signal, Text, View } from "nsh";
+import { setLocale } from "nsh/i18n";
 import { Button, Input } from "nsh/base";
-import { AiDock, createAiDock } from "./ai-dock";
-import { TitleBar } from "./components/title-bar";
-import { defaultPreferences } from "./data/preferences";
+import { AiDock, createAiDock } from "../src/ai-dock";
+import { TitleBar } from "../src/components/title-bar";
+import { defaultPreferences } from "../src/data/preferences";
 
 function Fixture() {
+  setLocale("en");
   const shortcut = signal(defaultPreferences.aiShortcuts.toggle);
   const dock = createAiDock(shortcut, () => { throw new Error("Storage failed"); });
   return (
