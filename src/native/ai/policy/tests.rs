@@ -344,3 +344,28 @@ fn preview_masks_context_and_raw_auth_without_dropping_other_entries() {
     assert!(!output.contains("hidden"), "{output}");
     assert!(output.contains("shown"));
 }
+
+#[test]
+fn context_edges_and_repeated_fields_do_not_reintroduce_secrets() {
+    let r = redactor();
+    for input in [
+        r#"{"result":"fake$own.123","result":"shown"}"#,
+        r#"{"result":"redis://hidden","result":"shown"}"#,
+        r#"{"password":"hidden","password":"[REDACTED]"}"#,
+        "migrate host 123 key 0 20 AUTH2 alice hidden",
+        "SENTINEL SET primary auth-pass hidden",
+        "https://example.test/path?token=hidden",
+        "redis+unix:///tmp/hidden",
+    ] {
+        let clean = r.text(input);
+        assert!(
+            !clean.contains("hidden") && !clean.contains("fake$own"),
+            "{clean}"
+        );
+    }
+    let data = json!({"data":["pay:1","shown"], "truncated":true});
+    assert_eq!(
+        r.result(&["SCAN", "0"], &data),
+        json!({"data":["[REDACTED]","shown"],"truncated":true})
+    );
+}

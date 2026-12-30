@@ -14,13 +14,13 @@ static MATERIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?ix)",
         r"-----BEGIN\s+[^\r\n]*PRIVATE\s+KEY",
-        r"|\b(?:redis(?:s|\+sentinel|\+cluster)?|valkey[s]?|mongodb(?:\+srv)?|postgres(?:ql)?|mysql|amqps?|ssh|socks5h?)://",
+        r"|\b(?:rediss?(?:\+(?:sentinel|cluster|unix|tls))?|valkey[s]?|mongodb(?:\+srv)?|postgres(?:ql)?|mysql|amqps?|ssh|socks5h?)://",
         r"|\b[a-z][a-z0-9+.\-]*://[^\s/]+@",
         r"|\b(?:bearer|basic)\s+[\w+/=.-]+",
         r"|\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*",
         r"|\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{12,}",
         r"|\b(?:redis-cli|valkey-cli)\b[^\r\n]*(?:\s-a\s|--pass(?:word)?[=\s])",
-        r"|\bauth\b[\s:=]+\S|\bacl\s+setuser\b|\bconfig\s+set\s+(?:requirepass|masterauth)\b",
+        r"|\bauth2?\b[\s:=]+\S|\bsentinel\s+set\b|\bacl\s+setuser\b|\bconfig\s+set\s+(?:requirepass|masterauth)\b",
     )).unwrap()
 });
 
@@ -121,7 +121,7 @@ impl Redactor {
             || self.field(s)
             || self.credential(s)
             || MATERIAL.is_match(s)
-            || s.split([':', '.', '/', '[', ']', '\'', '"', '='])
+            || s.split([':', '.', '/', '?', '&', '[', ']', '\'', '"', '='])
                 .any(|part| !part.is_empty() && self.field(part))
     }
 
@@ -178,14 +178,10 @@ impl Redactor {
         if input.trim_start().starts_with(['{', '[', '"'])
             && let Ok(json) = serde_json::from_str::<Value>(input)
         {
-            let clean = self.walk(&json, depth + 1);
-            // Canonicalize even unchanged JSON when duplicate keys may
-            // have hidden a credential from the structured traversal.
-            return if clean == json && !self.credential(input) {
-                input.to_owned()
-            } else {
-                clean.to_string()
-            };
+            // Never return the original bytes here. A parser keeps only
+            // the last occurrence of a duplicate key. Earlier values can
+            // still contain secrets even if the parsed value looks clean.
+            return self.walk(&json, depth + 1).to_string();
         }
         // Free-form and truncated data are ambiguous. Mask the whole scalar
         // instead of risking spillover from a multiline key or quoted value.
