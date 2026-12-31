@@ -14,6 +14,7 @@ import {
   context,
   conversation,
   exportText,
+  hasHistory,
   id,
   prefix,
   search,
@@ -105,11 +106,25 @@ export function createAiState(
     },
   });
 
+  function select(sid: string) {
+    if (sid === selected() || !get(sid)) return;
+    const previous = current();
+    selected.set(sid);
+    if (previous && !hasHistory(previous) && !dispatch.busy(previous.id)) {
+      void release(previous);
+      history.remove(previous.id);
+    }
+  }
+
   function create(temporary = false) {
     const target = targets.describe();
-    const s = conversation(preferences(), target ? [target] : [], temporary);
+    const s = conversation(
+      history.initialModel(),
+      target ? [target] : [],
+      temporary,
+    );
     history.add(s);
-    selected.set(s.id);
+    select(s.id);
     if (target) targets.bind(s.id, target);
     return s;
   }
@@ -161,9 +176,7 @@ export function createAiState(
     void release(s);
     history.remove(s.id);
     const fresh = {
-      ...conversation(preferences(), [], s.temporary),
-      providerId: s.providerId,
-      model: s.model,
+      ...conversation(s, [], s.temporary),
       instructions: s.instructions,
       parameters: s.parameters,
     };
@@ -334,8 +347,12 @@ export function createAiState(
     providers,
     preferences,
     stats: history.stats,
-    saveProvider: (input) =>
-      changeProvider(input.provider.id, () => client.saveProvider(input)),
+    usageTrend: history.usageTrend,
+    cachedModels: client.cachedModels,
+    saveProvider: (input, catalog) =>
+      changeProvider(input.provider.id, () =>
+        client.saveProvider(input, catalog),
+      ),
     deleteProvider: (pid) =>
       changeProvider(pid, () => client.deleteProvider(pid)),
     async savePreferences(value) {
@@ -357,13 +374,11 @@ export function createAiState(
     importData: (json) => history.settings(() => client.importData(json)),
     resetStats: history.resetStats,
     clearHistory,
-    sessions: (query) => search(history.sessions(), query),
+    sessions: (query) => search(history.sessions(), dispatch.busy, query),
     current,
     ensure,
     create,
-    select(sid) {
-      if (get(sid)) selected.set(sid);
-    },
+    select,
     pin: (sid, pinned) => update(sid, { pinned }),
     rename(sid, title) {
       if (title.trim()) update(sid, { title: title.trim() });
@@ -386,7 +401,7 @@ export function createAiState(
     setMode(mode) {
       const s = ensure();
       if (!editable(s)) return;
-      if (s.mode !== mode && mode === "ask") void targets.revoke(s.id);
+      if (s.mode !== mode) void targets.revoke(s.id);
       update(s.id, { mode });
     },
     setInstructions: (instructions) => update(ensure().id, { instructions }),
@@ -439,6 +454,7 @@ export function createAiState(
     removeQueued: (jobId) => dispatch.removeQueued(selected(), jobId),
     sendNow: (jobId) => dispatch.sendNow(selected(), jobId),
     authorize: (rid, scope) => void dispatch.decide(selected(), rid, scope),
+    enableAgent: (rid) => void dispatch.decide(selected(), rid, "agent"),
     approve: (rid, allow) => void dispatch.decide(selected(), rid, allow),
     resume: (rid) => void dispatch.decide(selected(), rid, "resume"),
   };

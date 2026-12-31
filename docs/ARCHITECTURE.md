@@ -331,7 +331,7 @@ or providers.
 - `AiFiles` handles user-initiated local file drops and exports. Context
   actions use `AiPreview` to redact snapshots before attaching them. The
   native engine applies redaction again when preparing model requests.
-- `AiChat` in `ai/engine.rs` owns active runs. The client polls events by run ID
+- `AiChat` in `ai/engine.rs` owns active runs. The client listens for events by run ID
   and answers pending prompts by request ID. A stored target identifies a
   connection and database. Only a live binding to a native Redis Session can
   give a run access to that target. Grants and approvals stay in memory.
@@ -343,14 +343,32 @@ or providers.
   Locking the vault cancels active requests and drops all live bindings.
 - `ai/transport.rs` handles model HTTP requests and protocol-specific streaming.
   `ai/policy.rs` handles command classification and redaction. Treat model
-  output, attachments and tool results as untrusted data. Ask, title and
-  summary requests cannot call tools. Cross-provider history checks include
+  output, attachments and tool results as untrusted data. Ask can only use
+  recognized reads on live bound targets. Both modes can chat with no targets.
+  Models without tool support and title and summary requests cannot
+  call tools. Cross-provider history checks include
   earlier summaries and run before model requests.
-- `redis/ai.rs` isolates Agent traffic from the Workspace and Console. Check
-  policy before execution, require a fresh approval for each write or unknown
-  command and stop on an unknown write outcome. Never replay that operation.
-  The engine batches up to four consecutive reads and serializes writes
-  within each run. A prepared write holds its connection through approval.
+- `redis/ai/tools.rs` uses one registry to describe available tools and validate
+  calls. `list_sessions` shares redacted names of connections online at turn
+  start. Only selected databases have DB numbers and command aliases. Native
+  connection and target IDs stay local. Both modes call `switch_connection` alone.
+  The chat automatically binds the original live handle. Native verification
+  replaces the chat’s targets with one fresh alias and no grants.
+  Retired aliases cannot address the replacement.
+  `request_agent_mode` runs alone in Ask. A single-use confirmation clears read
+  grants, updates the originating chat and enables Agent tools on the next model
+  request. A refusal keeps Ask and disables further requests for this turn.
+  Each Redis tool builds one tokenized operation. The native classifier
+  must agree with the tool's access level before the engine schedules the batch.
+  Changes and unknown commands are only accepted through Agent's `redis_write`.
+- `redis/ai.rs` isolates AI traffic from the Workspace and Console. Check
+  policy before execution. Only Agent can request a write or unknown
+  command. Require a fresh approval for each and stop on an unknown write
+  outcome. Never replay that operation.
+  The engine runs up to four consecutive reads concurrently per run. Each
+  completion frees a slot and updates the UI. Results return to the model in
+  call order. Writes wait for earlier reads and block later calls until complete.
+  A prepared write holds its connection through approval.
   A code block execution request uses the same policy and a single bound
   target. It skips the model call and requires approval even for a read.
 
@@ -414,9 +432,11 @@ UI/platform ordering.
 - `nsh test --target macos` runs the UI tests in the AppKit host using native
   platform input. Headless results alone do not verify macOS window behavior.
 - Exercise AI with a disposable datadir, a loopback model fixture and isolated
-  Redis instances. Have the fixture request a tool in Ask and verify no Redis
-  command runs. In Agent, inspect the model request for aliases and the absence
-  of private connection labels and IDs. Grant one target and deny another.
+  Redis instances. In Ask, verify that authorized reads return results and
+  writes and unknown commands never reach Redis. Inspect the initial model
+  request for aliases only. After `list_sessions`, verify that online names
+  appear, DB numbers are limited to selected targets and native IDs stay private.
+  Grant one target and deny another.
   Verify that only the approved target is read. Check that a write
   approval cannot be reused, an unknown command needs its own prompt and
   `FLUSHDB` never reaches Redis. Drop a write reply and count executions.

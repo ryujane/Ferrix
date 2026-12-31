@@ -63,25 +63,55 @@ fn required(v: &Value) -> Result<&str, JsError> {
 }
 
 impl Reply {
-    pub(super) fn emit(&self, send: &mut impl FnMut(Delta)) {
-        if !self.summary.is_empty() {
-            send(Delta::Summary(self.summary.clone()));
+    fn push_summary(&mut self, part: &str) {
+        if part.is_empty() {
+            return;
         }
-        if !self.text.is_empty() {
-            send(Delta::Text(self.text.clone()));
+        self.summary.push_str(part);
+        self.summary_positions
+            .push((self.text.len(), self.summary.len()));
+    }
+
+    // A completed Responses payload can include blocks that had no deltas.
+    // Replay only the unseen suffix of each channel, in provider order.
+    pub(super) fn emit_remaining(
+        &self,
+        shown_text: &str,
+        shown_summary: &str,
+        send: &mut impl FnMut(Delta),
+    ) -> Result<(), JsError> {
+        if !self.text.starts_with(shown_text) || !self.summary.starts_with(shown_summary) {
+            return Err(malformed());
         }
+        let mut text = shown_text.len();
+        let mut summary = shown_summary.len();
+        for &(before, end) in &self.summary_positions {
+            if before > text {
+                send(Delta::Text(self.text[text..before].to_owned()));
+                text = before;
+            }
+            if end > summary {
+                send(Delta::Summary(self.summary[summary..end].to_owned()));
+                summary = end;
+            }
+        }
+        if text < self.text.len() {
+            send(Delta::Text(self.text[text..].to_owned()));
+        }
+        Ok(())
     }
 
     fn call(&mut self, id: &Value, name: &Value, args: &Value) -> Result<(), JsError> {
         let id = required(id)?;
         let name = required(name)?;
+        // A completed call with a usable ID can receive a schema error. Never
+        // substitute an empty object, which could execute a no-argument tool.
         let arguments: Value = if let Some(text) = args.as_str() {
-            serde_json::from_str(text).map_err(|_| malformed())?
+            serde_json::from_str(text).unwrap_or(Value::Null)
         } else {
             args.clone()
         };
-        if !arguments.is_object()
-            || self.calls.len() >= 128
+        if self.calls.len() >= 128
             || id.len() > 512
             || name.len() > 256
             || self.calls.iter().any(|c| c.id == id)
@@ -98,14 +128,11 @@ impl Reply {
 
     fn chat(&mut self, choice: &Value) -> Result<(), JsError> {
         let m = &choice["message"];
+        // Never surface a compatible endpoint's raw reasoning_content / reasoning.
+        self.push_summary(m["reasoning_summary"].as_str().unwrap_or_default());
         self.text = m["content"]
             .as_str()
             .or_else(|| m["refusal"].as_str())
-            .unwrap_or_default()
-            .to_owned();
-        // Never surface a compatible endpoint's raw reasoning_content / reasoning.
-        self.summary = m["reasoning_summary"]
-            .as_str()
             .unwrap_or_default()
             .to_owned();
         let mut calls = Vec::new();
@@ -148,8 +175,7 @@ impl Reply {
                 Some("reasoning") => {
                     for part in item["summary"].as_array().into_iter().flatten() {
                         if part["type"] == "summary_text" {
-                            self.summary
-                                .push_str(part["text"].as_str().unwrap_or_default());
+                            self.push_summary(part["text"].as_str().unwrap_or_default());
                         }
                     }
                 }
@@ -171,9 +197,9 @@ impl Reply {
             match part["type"].as_str() {
                 Some("text") => self.text.push_str(required(&part["text"])?),
                 Some("tool_use") => self.call(&part["id"], &part["name"], &part["input"])?,
-                Some("thinking") => self
-                    .summary
-                    .push_str(part["thinking"].as_str().unwrap_or_default()),
+                Some("thinking") => {
+                    self.push_summary(part["thinking"].as_str().unwrap_or_default())
+                }
                 Some("redacted_thinking") => {}
                 _ => continue,
             }

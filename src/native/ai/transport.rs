@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 mod http;
+mod models;
 mod request;
 mod response;
 mod stream;
@@ -14,6 +15,7 @@ mod stream;
 mod tests;
 
 pub(crate) use http::{validate_credentials, validate_provider};
+pub(crate) use models::DiscoveredModel;
 
 pub(crate) enum Delta {
     Text(String),
@@ -31,15 +33,32 @@ pub(crate) struct Call {
 pub(crate) struct Reply {
     pub text: String,
     pub summary: String,
+    // Byte offsets (text before the summary, end of summary) in a completed reply.
+    summary_positions: Vec<(usize, usize)>,
     pub calls: Vec<Call>,
     pub usage: Option<AiUsage>,
     // Opaque reasoning items / signatures never enter UI events or saved history.
     continuation: Vec<Value>,
 }
 
+#[derive(Clone, Default, Debug)]
+pub(crate) struct ToolResult {
+    pub content: String,
+    pub is_error: bool,
+}
+
+impl ToolResult {
+    pub fn success(content: String) -> Self {
+        Self {
+            content,
+            is_error: false,
+        }
+    }
+}
+
 pub(crate) struct Turn {
     pub reply: Reply,
-    pub results: Vec<String>,
+    pub results: Vec<ToolResult>,
 }
 
 fn error(code: &'static str, message: &'static str) -> JsError {
@@ -109,7 +128,7 @@ pub(crate) async fn complete(
         } else {
             let value = response::read_json(response).await?;
             let reply = response::parse(&p.protocol, &value)?;
-            reply.emit(&mut publish);
+            reply.emit_remaining("", "", &mut publish)?;
             reply
         };
         if !show_summary {
@@ -138,21 +157,10 @@ pub(crate) async fn test_provider(
 pub(crate) async fn list_models(
     provider: &AiResolvedProvider,
     cancel: &CancellationToken,
-) -> Result<Vec<String>, JsError> {
+) -> Result<Vec<DiscoveredModel<'static>>, JsError> {
     run(&provider.provider, cancel, async {
         let value = response::read_json(http::send(provider, None, false).await?).await?;
-        let data = value["data"].as_array().ok_or_else(malformed)?;
-        let mut ids = Vec::new();
-        for model in data {
-            let id = model["id"].as_str().ok_or_else(malformed)?;
-            if id.trim().is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
-                return Err(malformed());
-            }
-            ids.push(id.to_owned());
-        }
-        ids.sort();
-        ids.dedup();
-        Ok(ids)
+        models::discover(&value)
     })
     .await
 }

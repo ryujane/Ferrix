@@ -1,7 +1,7 @@
 //! A provider owns one immutable vault generation. The envelope binds its
 //! secrets to the approved destination independently of editable SQLite data.
 use super::*;
-use crate::native::ai::transport::validate_credentials;
+use crate::native::ai::transport::{DiscoveredModel, validate_credentials};
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +62,7 @@ impl Material {
 }
 
 #[derive(PartialEq)]
-pub(super) struct Saved {
+pub(crate) struct Saved {
     provider: AiProvider,
     reference: Option<String>,
 }
@@ -125,7 +125,10 @@ pub(super) fn validate(provider: &AiProvider) -> Result<(), JsError> {
                 || [&m.tools, &m.vision, &m.reasoning]
                     .iter()
                     .any(|cap| !matches!(cap.as_str(), "auto" | "yes" | "no"))
-                || [m.input_price, m.output_price, m.cached_price]
+                || m.supported_efforts.iter().any(|level| {
+                    !matches!(level.as_str(), "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
+                })
+                || [m.input_price, m.output_price, m.cached_price, m.cache_write_price]
                     .into_iter()
                     .flatten()
                     .any(|price| !price.is_finite() || price < 0.0)
@@ -241,40 +244,79 @@ pub(crate) fn resolve_provider(path: &Path, id: &str) -> Result<AiResolvedProvid
         provider: saved.provider.clone(),
         secret: None,
     };
-    resolve_saved(path, Some(&saved), input)
+    Ok(resolve_saved(path, Some(&saved), input)?.0)
 }
 
 pub(crate) fn resolve_input(
     path: &Path,
     input: AiProviderInput,
-) -> Result<AiResolvedProvider, JsError> {
+) -> Result<(AiResolvedProvider, Option<Saved>), JsError> {
     let _lock = data_lock(path)?;
     let db = open_metadata(path)?;
     let saved = get(&db, &input.provider.id)?;
-    resolve_saved(path, saved.as_ref(), input)
+    let (resolved, unchanged) = resolve_saved(path, saved.as_ref(), input)?;
+    // A preview using pending credentials or a new endpoint belongs to the draft.
+    let owner = saved.filter(|old| unchanged && same_catalog(&old.provider, &resolved.provider));
+    Ok((resolved, owner))
+}
+
+fn same_catalog(a: &AiProvider, b: &AiProvider) -> bool {
+    a.headers == b.headers && Destination::from(a) == Destination::from(b)
+}
+
+pub(super) fn cached_models(db: &Connection, id: &str) -> Result<String, JsError> {
+    db.query_row(
+        "SELECT models FROM ai_model_catalogs WHERE provider_id=?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|value| value.unwrap_or_else(|| "[]".into()))
+    .map_err(store_error)
+}
+
+fn write_catalog(db: &Connection, id: &str, models: &str) -> Result<(), JsError> {
+    db.execute(
+        "INSERT OR REPLACE INTO ai_model_catalogs(provider_id,models) VALUES(?1,?2)",
+        params![id, models],
+    )
+    .map(|_| ())
+    .map_err(store_error)
+}
+
+pub(crate) fn cache_models(path: &Path, owner: Saved, models: &str) -> Result<(), JsError> {
+    let _lock = data_lock(path)?;
+    let db = open_metadata(path)?;
+    let id = &owner.provider.id;
+    // The request ran outside the database lock. Do not repopulate a replaced account.
+    if get(&db, id)?.as_ref() == Some(&owner) {
+        write_catalog(&db, id, models)?;
+    }
+    Ok(())
 }
 
 fn resolve_saved(
     path: &Path,
     saved: Option<&Saved>,
     input: AiProviderInput,
-) -> Result<AiResolvedProvider, JsError> {
+) -> Result<(AiResolvedProvider, bool), JsError> {
     let vault = needs_vault(saved, &input)
         .then(|| credential_backends::selected(path))
         .transpose()?;
-    Ok(resolve(saved, input, vault.as_deref())?.0)
+    resolve(saved, input, vault.as_deref())
 }
 
 pub(super) fn save(
     path: &Path,
     db: &mut Connection,
     input: AiProviderInput,
+    catalog: Option<&str>,
 ) -> Result<(), JsError> {
     let saved = get(db, &input.provider.id)?;
     let vault = needs_vault(saved.as_ref(), &input)
         .then(|| credential_backends::selected(path))
         .transpose()?;
-    persist(db, saved, input, vault.as_deref())
+    persist(db, saved, input, vault.as_deref(), catalog)
 }
 
 fn retire(db: &Connection, reference: &str, backend: &str) -> Result<(), JsError> {
@@ -292,9 +334,19 @@ pub(super) fn persist(
     saved: Option<Saved>,
     input: AiProviderInput,
     vault: Option<&dyn Vault>,
+    catalog: Option<&str>,
 ) -> Result<(), JsError> {
     let (AiResolvedProvider { provider, secret }, unchanged) =
         resolve(saved.as_ref(), input, vault)?;
+    if let Some(json) = catalog {
+        let models: Vec<DiscoveredModel> = serde_json::from_str(json).map_err(|_| invalid())?;
+        for model in models {
+            if !model.valid() {
+                return Err(invalid());
+            }
+            crate::native::ai::engine::check_id(&model.id, &secret)?;
+        }
+    }
     let backend = credential_backends::provider(db)?;
     if vault.is_some_and(|v| v.provider() != backend) {
         return Err(invalid());
@@ -345,6 +397,18 @@ pub(super) fn persist(
         tx.execute("INSERT INTO ai_providers VALUES(?1,?2,?3)
             ON CONFLICT(id) DO UPDATE SET config=excluded.config,credential_ref=excluded.credential_ref",
             params![provider.id,encode(&provider)?,reference]).map_err(store_error)?;
+        if let Some(models) = catalog {
+            write_catalog(&tx, &provider.id, models)?;
+        } else if saved
+            .as_ref()
+            .is_some_and(|old| !unchanged || !same_catalog(&old.provider, &provider))
+        {
+            tx.execute(
+                "DELETE FROM ai_model_catalogs WHERE provider_id=?1",
+                [&provider.id],
+            )
+            .map_err(store_error)?;
+        }
         if let Some(old) = old
             && Some(old) != reference.as_deref()
         {

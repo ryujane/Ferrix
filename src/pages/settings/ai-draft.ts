@@ -1,28 +1,16 @@
+import {
+  modelFields,
+  type ModelField,
+  type DiscoveredModel,
+} from "../../data/ai/contract";
 import type {
   AiModel,
-  AiParameters,
   AiPreferences,
   AiProvider,
   AiProviderInput,
   AiSecret,
 } from "../../data/ai/contract";
-
-export const presets = {
-  OpenAI: "https://api.openai.com/v1",
-  Anthropic: "https://api.anthropic.com/v1",
-  DeepSeek: "https://api.deepseek.com/v1",
-  Gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
-  OpenRouter: "https://openrouter.ai/api/v1",
-  siliconFlow: "https://api.siliconflow.cn/v1",
-  bailian: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-  ark: "https://ark.cn-beijing.volces.com/api/v3",
-  zhipu: "https://open.bigmodel.cn/api/paas/v4",
-  Moonshot: "https://api.moonshot.cn/v1",
-  Ollama: "http://127.0.0.1:11434/v1",
-  "LM Studio": "http://127.0.0.1:1234/v1",
-  custom: "",
-};
-export type Preset = keyof typeof presets;
+import { type Preset, presets } from "../../data/ai/provider-presets";
 
 export function newProvider(key: Preset, name: string): AiProvider {
   const local = key === "Ollama" || key === "LM Studio";
@@ -60,6 +48,71 @@ export function newModel(id: string): AiModel {
     contextWindow: 8192,
     maxTokens: 2048,
   };
+}
+
+// Older saves predate field tracking. Keep every non-default value, including zero prices.
+function manualFields(model: AiModel): ModelField[] {
+  if (model.manualFields) return model.manualFields;
+  const defaults = newModel(model.id);
+  return modelFields.filter((key) => model[key] !== defaults[key]);
+}
+
+export function editModelFields(
+  model: AiModel,
+  change: Partial<AiModel>,
+): AiModel {
+  const manual = manualFields(model);
+  const edited = modelFields.filter(
+    (key) => key in change && !manual.includes(key),
+  );
+  return {
+    ...model,
+    ...change,
+    manualFields: edited.length ? [...manual, ...edited] : manual,
+  };
+}
+
+export function fillModel(model: AiModel, info: DiscoveredModel): AiModel {
+  if (!modelFields.some((key) => info[key] !== undefined)) return model;
+  const manual = manualFields(model);
+  const next: AiModel = { ...model, manualFields: manual };
+  function fill<K extends ModelField>(key: K, value: AiModel[K] | undefined) {
+    if (value !== undefined && !manual.includes(key)) next[key] = value;
+  }
+  for (const key of modelFields) fill(key, info[key]);
+  // Imported limits cannot invalidate an explicit output budget or context override.
+  if (next.maxTokens > next.contextWindow) {
+    if (manual.includes("maxTokens")) next.contextWindow = model.contextWindow;
+    else if (!info.contextWindow && !manual.includes("contextWindow"))
+      next.contextWindow = next.maxTokens;
+    else next.maxTokens = next.contextWindow;
+  }
+  if (model.thinkingBudget != null && next.maxTokens <= model.thinkingBudget) {
+    next.contextWindow = model.contextWindow;
+    next.maxTokens = model.maxTokens;
+  }
+  if (
+    next.reasoning === "no" &&
+    (model.thinkingBudget != null ||
+      (model.reasoningEffort && model.reasoningEffort !== "none"))
+  )
+    next.reasoning = model.reasoning;
+  if (
+    next.supportedEfforts &&
+    model.reasoningEffort &&
+    model.reasoningEffort !== "none" &&
+    !next.supportedEfforts.includes(model.reasoningEffort)
+  )
+    next.supportedEfforts = model.supportedEfforts;
+  if (
+    next.supportedEfforts &&
+    next.supportedEfforts.length === model.supportedEfforts?.length &&
+    next.supportedEfforts.every(
+      (level, i) => level === model.supportedEfforts?.[i],
+    )
+  )
+    next.supportedEfforts = model.supportedEfforts;
+  return modelFields.some((key) => next[key] !== model[key]) ? next : model;
 }
 
 // Never clone a provider input, a vault reference or the proxy credentials.
@@ -152,30 +205,10 @@ export function providerInput({
   };
 }
 
-export function validHeader(key: string, names: string[]) {
-  return (
-    /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(key) &&
-    !/^(authorization|x-api-key|host|cookie|content-type|content-length|connection|transfer-encoding|upgrade|proxy-.*)$/i.test(
-      key,
-    ) &&
-    !(key in Object.prototype) &&
-    !names.some((name) => name.toLowerCase() === key.toLowerCase())
-  );
-}
-
 const integer = (n: number, min = 1, max = 4294967295) =>
   Number.isInteger(n) && n >= min && n <= max;
 const decimal = (n: number | undefined, max = Number.MAX_VALUE) =>
   n == null || (n >= 0 && n <= max);
-
-export function validParameters(p: AiParameters, anthropic = false) {
-  return (
-    decimal(p.temperature, anthropic ? 1 : 2) &&
-    decimal(p.topP, 1) &&
-    (p.thinkingBudget == null || integer(p.thinkingBudget, 0)) &&
-    (p.maxTokens == null || integer(p.maxTokens))
-  );
-}
 
 function validEndpoint(value: string) {
   if (!/^https?:\/\/[^\s@?#\\]+$/i.test(value)) return false;
@@ -192,6 +225,22 @@ function validEndpoint(value: string) {
   }
 }
 
+export function validModel(m: AiModel, anthropic: boolean) {
+  return (
+    !!m.id.trim() &&
+    !!m.name.trim() &&
+    integer(m.contextWindow) &&
+    integer(m.maxTokens) &&
+    m.maxTokens <= m.contextWindow &&
+    decimal(m.temperature, anthropic ? 1 : 2) &&
+    decimal(m.topP, 1) &&
+    (m.thinkingBudget == null || integer(m.thinkingBudget, 0)) &&
+    [m.inputPrice, m.outputPrice, m.cachedPrice, m.cacheWritePrice].every((n) =>
+      decimal(n),
+    )
+  );
+}
+
 export function providerIssue(d: ProviderDraft) {
   const { provider: p, secret } = d;
   if (!validEndpoint(p.baseUrl)) return "invalidUrl";
@@ -204,33 +253,19 @@ export function providerIssue(d: ProviderDraft) {
     return "invalidProxy";
   if (!p.name.trim()) return "missingName";
   if (!integer(p.timeoutMs, 1000, 600000)) return "invalidTimeout";
-  const retain = d.saved && sameTarget(d.saved, p);
+  // Saved headers are retained or explicitly cleared by providerInput on a new target.
   if (
     p.headers.some(
-      (k) =>
-        secret.headers?.[k] === undefined &&
-        !(retain && d.saved?.headers.includes(k)),
+      (k) => secret.headers?.[k] === undefined && !d.saved?.headers.includes(k),
     )
   )
     return "missingHeader";
-  if (
-    p.models.some(
-      (m) =>
-        !m.id.trim() ||
-        !m.name.trim() ||
-        !integer(m.contextWindow) ||
-        !integer(m.maxTokens) ||
-        m.maxTokens > m.contextWindow ||
-        !validParameters(m, p.protocol === "anthropic") ||
-        ![m.inputPrice, m.outputPrice, m.cachedPrice].every((n) => decimal(n)),
-    )
-  )
+  if (p.models.some((m) => !validModel(m, p.protocol === "anthropic")))
     return "invalidModel";
   return "";
 }
 
 export function preferencesIssue(p: AiPreferences) {
-  if (!validParameters(p.parameters)) return "invalidParameters";
   if (!integer(p.historyDays, 0, 36500)) return "invalidDays";
   if (!Object.values(p.budget).every((n) => integer(n))) return "invalidBudget";
   if (

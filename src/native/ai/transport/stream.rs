@@ -97,14 +97,14 @@ impl Chat {
             return Err(malformed());
         }
         let d = &choice["delta"];
-        emit(&mut self.content, &d["content"], Delta::Text, send);
-        emit(&mut self.content, &d["refusal"], Delta::Text, send);
         emit(
             &mut self.summary,
             &d["reasoning_summary"],
             Delta::Summary,
             send,
         );
+        emit(&mut self.content, &d["content"], Delta::Text, send);
+        emit(&mut self.content, &d["refusal"], Delta::Text, send);
         fragment(&mut self.reasoning, &d["reasoning_content"]);
         for call in d["tool_calls"].as_array().into_iter().flatten() {
             let index = call["index"]
@@ -172,19 +172,7 @@ impl Responses {
                         Value::Array(std::mem::take(&mut self.items).into_values().collect());
                 }
                 let reply = response::parse("responses", &completed)?;
-                for (full, shown, kind) in [
-                    (
-                        &reply.summary,
-                        &self.summary,
-                        Delta::Summary as fn(String) -> Delta,
-                    ),
-                    (&reply.text, &self.text, Delta::Text),
-                ] {
-                    let tail = full.strip_prefix(shown).ok_or_else(malformed)?;
-                    if !tail.is_empty() {
-                        send(kind(tail.to_owned()));
-                    }
-                }
+                reply.emit_remaining(&self.text, &self.summary, send)?;
                 return Ok(Some(reply));
             }
             _ => {}

@@ -79,7 +79,7 @@ export function AiDock(props: {
       testID="ai-dock"
       onFocusIn={() => dock.focused.set(dock.visible())}
       onFocusOut={() => dock.focused.set(false)}
-      class={`min-h-0 shrink-0 bg-panel ${dock.visible() ? "flex" : "hidden"} ${dock.layout().overlay ? "absolute top-0 bottom-0 right-0 z-10 shadow-xl" : "relative"}`}
+      class={`min-h-0 shrink-0 rounded-t-xl rounded-bl-xl overflow-hidden bg-workspace ${dock.visible() ? "flex" : "hidden"} ${dock.layout().overlay ? "absolute top-0 bottom-0 right-0 z-10 shadow-xl" : "relative"}`}
       style={{ width: dock.layout().width }}
     >
       {props.children}

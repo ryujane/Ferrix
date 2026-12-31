@@ -13,7 +13,6 @@ import {
   items,
   Numeric,
   Option,
-  Parameters,
   Toggle,
   tr,
 } from "./ai-controls";
@@ -51,7 +50,7 @@ export function Preferences(props: { editor: Editor }) {
   function modelOptions() {
     const options = defaults();
     return [
-      { value: "none", title: tr("none") },
+      { value: "none", title: tr("auto") },
       ...options,
       ...(p().providerId && !options.some((o) => o.value === selected())
         ? [{ value: selected(), title: p().model + " · " + tr("unavailable") }]
@@ -164,14 +163,6 @@ export function Preferences(props: { editor: Editor }) {
             value={p().instructions}
             onChange={(instructions) => patch({ instructions })}
           />
-          <Heading text={tr("parameters")} />
-          <Parameters
-            value={p().parameters}
-            patch={(change) =>
-              patch({ parameters: { ...p().parameters, ...change } })
-            }
-          />
-          <Hint>{tr("parametersHint")}</Hint>
         </If>
         <If when={section() === "safety"}>
           <Heading text={tr("history")} />

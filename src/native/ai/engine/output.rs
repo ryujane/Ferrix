@@ -11,7 +11,7 @@ pub(super) fn values(secret: &AiSecret) -> impl Iterator<Item = &String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(super) fn check_id(id: &str, secret: &AiSecret) -> Result<(), JsError> {
+pub(crate) fn check_id(id: &str, secret: &AiSecret) -> Result<(), JsError> {
     if values(secret).any(|s| id == s || s.len() >= 8 && id.contains(s)) {
         return Err(invalid());
     }
@@ -72,8 +72,8 @@ fn publish(run: &Run, text: String, reasoning: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn credentials_split_across_deltas_do_not_enter_history() {
+    #[tokio::test]
+    async fn credentials_split_across_deltas_do_not_enter_history() {
         let mut registry = registry::Registry::default();
         let run = registry.register(&AiRequest::default()).unwrap().0;
         let secret = AiSecret {
@@ -88,11 +88,11 @@ mod tests {
             transport::Delta::Text("前缀 synthetic-".into()),
         );
         output.push(&run, &secret, transport::Delta::Summary("safe".into()));
-        let first = registry.poll(&run.id).unwrap();
+        let first = encode(&run.next_events().await.0).unwrap();
         assert!(!first.contains("synthetic"));
         output.push(&run, &secret, transport::Delta::Text("key 后缀".into()));
         output.finish(&run);
-        let last = registry.poll(&run.id).unwrap();
+        let last = encode(&run.next_events().await.0).unwrap();
         assert!(last.contains("[REDACTED] 后缀") && !last.contains("key"));
         assert!(check_id("name-synthetic-key", &secret).is_err());
     }

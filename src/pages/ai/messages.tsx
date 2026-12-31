@@ -1,8 +1,8 @@
-import { List, signal, Text, View } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
-import { Action } from "../../components/action";
+import { computed, List, signal, Text, View } from "nsh";
+import { Button, TextView } from "nsh/base";
 import { IconButton } from "../../components/icon-button";
 import type { AiMessage } from "../../data/ai/contract";
+import { messageSections, type MessageSection } from "../../data/ai/conversation";
 import type { AiRun } from "../../data/ai/state";
 import { useClipboardCopy } from "../../utils/clipboard";
 import { AttachmentList } from "./attachments";
@@ -12,9 +12,9 @@ import { duration } from "./messages/presentation";
 import { Decision, Tools } from "./messages/tools";
 
 function metadata(msg: AiMessage) {
-  const usage = msg.usage,
-    parts = [msg.providerName ?? msg.providerId, msg.modelName ?? msg.model];
-  if (msg.role === "assistant" && msg.status !== "streaming") {
+  const usage = msg.usage;
+  const parts: string[] = [];
+  if (msg.status !== "streaming") {
     parts.push(
       usage
         ? "↑ " + usage.inputTokens + " ↓ " + usage.outputTokens + " tokens"
@@ -32,89 +32,110 @@ function metadata(msg: AiMessage) {
     );
   }
   if (msg.durationMs != null) parts.push(duration(msg.durationMs));
-  return parts.filter(Boolean).join(" · ");
+  return parts.join(" · ");
 }
 
-function Message(props: { message: AiMessage; actions: MessageActions }) {
-  const ai = props.actions.ai,
-    copy = useClipboardCopy();
-  const msg = () => props.message;
-  const reasoning = signal(false),
-    edit = signal<string>();
-  const user = () => msg().role === "user";
-  const streaming = () => msg().status === "streaming";
-  const busy = () => !!ai.run() || ai.locked();
+type MessageProps = { message: AiMessage; actions: MessageActions };
+
+type EditAction = { onEdit?: (message: AiMessage) => void };
+
+function UserMessage(props: MessageProps & EditAction) {
+  const ai = props.actions.ai;
+  const hovered = signal(false);
   return (
     <View
-      testID={user() ? "ai-user-message" : "ai-assistant-message"}
-      class={`min-w-0 gap-2 ${user() ? "ml-4 p-3 rounded-lg bg-muted" : ""}`}
+      class="min-w-0 ml-4"
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
     >
-      <If when={!!msg().reasoning}>
+      <View testID="ai-user-message" class="min-w-0 gap-2 p-3 rounded-lg bg-muted">
+        <View selectable>
+          <Text class="text-(--text-size-14)/(--line-height-20) text-foreground">
+            {props.message.content}
+          </Text>
+        </View>
+        <MessageAttachments message={props.message} />
+      </View>
+      <View class="h-7 items-end justify-end">
+        <If when={hovered() && !!props.onEdit}>
+          <IconButton
+            size={26}
+            icon="pencil"
+            label={m("edit")}
+            testID="ai-message-edit"
+            disabled={!!ai.run() || !!ai.queue().length || ai.locked()}
+            onPress={() => props.onEdit?.(props.message)}
+          />
+        </If>
+      </View>
+    </View>
+  );
+}
+
+function MessageAttachments(props: { message: AiMessage }) {
+  return (
+    <>
+      <If when={!!props.message.attachments?.length}>
+        <AttachmentList items={props.message.attachments ?? []} />
+      </If>
+      <Each of={props.message.context ?? []}>
+        {(context) => (
+          <View selectable class="rounded bg-background p-2 gap-1">
+            <Text class="text-(--text-size-12) font-semibold text-foreground">
+              {context().title}
+            </Text>
+            <Text class="text-(--text-size-11) text-muted-foreground">
+              {context().content}
+            </Text>
+          </View>
+        )}
+      </Each>
+    </>
+  );
+}
+
+function ReplySection(props: MessageProps & { section: MessageSection }) {
+  const expanded = signal(false);
+  const text = computed(() =>
+    props.message.content.slice(props.section.start, props.section.end),
+  );
+  const streaming = () => props.message.status === "streaming";
+  return (
+    <>
+      <If when={props.section.reasoningStart !== undefined}>
         <Button
+          testID={`ai-reasoning-${props.section.index}`}
           class="rounded hover:bg-accent py-1"
-          onPress={() => reasoning.set(!reasoning())}
+          onPress={() => expanded.set(!expanded())}
         >
           <Text class="text-(--text-size-12) text-muted-foreground">
-            {reasoning() ? "▾ " : "▸ "}
+            {expanded() ? "▾ " : "▸ "}
             {m("reasoning")}
           </Text>
         </Button>
-        <If when={reasoning()}>
+        <If when={expanded()}>
           <View selectable class="pl-2 border-l border-border">
             <Text class="text-(--text-size-12)/(--line-height-16) text-muted-foreground">
-              {msg().reasoning}
+              {props.message.reasoning?.slice(
+                props.section.reasoningStart,
+                props.section.reasoningEnd,
+              )}
             </Text>
           </View>
         </If>
       </If>
-      <If when={!!msg().tools?.length}>
-        <Tools actions={props.actions} tools={msg().tools ?? []} />
+      <If when={!!props.section.tools}>
+        <Tools actions={props.actions} tools={props.section.tools!} />
       </If>
-      <If when={user() && edit() === undefined}>
-        <View selectable>
-          <Text class="text-(--text-size-14)/(--line-height-20) text-foreground">
-            {msg().content}
-          </Text>
-        </View>
-      </If>
-      <If when={edit() !== undefined}>
-        <Input
-          testID="ai-message-edit-input"
-          accessibilityLabel={m("edit")}
-          multiline
-          class="h-28 p-2 bg-background rounded text-(--text-size-14) text-foreground"
-          value={edit() ?? ""}
-          onChange={({ value }) => edit.set(value)}
-        />
-        <View class="flex-row flex-wrap gap-1">
-          <Action
-            compact
-            label={m("cancel")}
-            onPress={() => edit.set(undefined)}
-          />
-          <Action
-            compact
-            label={m("resend")}
-            disabled={busy() || !edit()?.trim()}
-            onPress={() => {
-              const value = edit();
-              if (value?.trim() && !busy()) {
-                edit.set(undefined);
-                ai.edit(msg().id, value);
-              }
-            }}
-          />
-        </View>
-      </If>
-      <If when={!user() && !!msg().content}>
+      <If when={!!text()}>
         <TextView
           selectable
-          markdown={msg().content}
+          markdown={text()}
           options={{
             html: false,
             images: false,
             links: false,
-            streaming: streaming(),
+            streaming: streaming() && props.section.end === undefined,
           }}
           classes={{
             root: "text-(--text-size-14)/(--line-height-20) text-foreground",
@@ -129,21 +150,35 @@ function Message(props: { message: AiMessage; actions: MessageActions }) {
           )}
         />
       </If>
-      <If when={!!msg().attachments?.length}>
-        <AttachmentList items={msg().attachments ?? []} />
-      </If>
-      <Each of={msg().context ?? []}>
-        {(context) => (
-          <View selectable class="rounded bg-background p-2 gap-1">
-            <Text class="text-(--text-size-12) font-semibold text-foreground">
-              {context().title}
-            </Text>
-            <Text class="text-(--text-size-11) text-muted-foreground">
-              {context().content}
-            </Text>
-          </View>
+    </>
+  );
+}
+
+function AssistantMessage(props: MessageProps) {
+  const ai = props.actions.ai,
+    copy = useClipboardCopy();
+  const msg = () => props.message;
+  const tools = computed(() => msg().tools);
+  const positions = computed(() => msg().reasoningPositions);
+  const legacySummary = computed(() => !positions() && !!msg().reasoning);
+  const sections = computed(() => messageSections(
+    tools(),
+    legacySummary() ? [{ contentOffset: 0, reasoningOffset: 0, toolCount: 0 }] : positions(),
+  ));
+  const streaming = () => msg().status === "streaming";
+  const busy = () => !!ai.run() || ai.locked();
+  return (
+    <View testID="ai-assistant-message" class="min-w-0 gap-2">
+      <Each of={sections()} key={(section) => section.index}>
+        {(section) => (
+          <ReplySection
+            actions={props.actions}
+            message={msg()}
+            section={section()}
+          />
         )}
       </Each>
+      <MessageAttachments message={msg()} />
       <If when={!!msg().error || msg().status === "error"}>
         <Text class="text-(--text-size-12) text-destructive">
           {msg().error || m("error")}
@@ -168,26 +203,14 @@ function Message(props: { message: AiMessage; actions: MessageActions }) {
           disabled={!msg().content}
           onPress={() => void copy(msg().content)}
         />
-        <If when={user()}>
-          <IconButton
-            size={26}
-            icon="pencil"
-            label={m("edit")}
-            testID="ai-message-edit"
-            disabled={busy()}
-            onPress={() => edit.set(msg().content)}
-          />
-        </If>
-        <If when={!user()}>
-          <IconButton
-            size={26}
-            icon="refresh"
-            label={m("regenerate")}
-            testID="ai-message-regenerate"
-            disabled={busy()}
-            onPress={() => ai.regenerate(msg().id)}
-          />
-        </If>
+        <IconButton
+          size={26}
+          icon="refresh"
+          label={m("regenerate")}
+          testID="ai-message-regenerate"
+          disabled={busy()}
+          onPress={() => ai.regenerate(msg().id)}
+        />
         <IconButton
           size={26}
           icon="network"
@@ -204,11 +227,10 @@ function Message(props: { message: AiMessage; actions: MessageActions }) {
 type Row = {
   id: string;
   message?: AiMessage;
-  plan?: string;
   event?: AiRun["event"];
 };
 
-export function AiMessages(props: MessageActions) {
+export function AiMessages(props: MessageActions & EditAction) {
   function rows(): Row[] {
     const session = props.ai.current(),
       run = props.ai.run();
@@ -216,7 +238,6 @@ export function AiMessages(props: MessageActions) {
       id: session?.id + "/message-" + message.id,
       message,
     }));
-    if (run?.plan) items.push({ id: "plan-" + run.startedAt, plan: run.plan });
     if (run?.event)
       items.push({
         id: session?.id + "/decision-" + run.event.requestId,
@@ -236,17 +257,19 @@ export function AiMessages(props: MessageActions) {
     >
       {(cell) => (
         // A virtualized List recycles cells even when their keys change.
-        // Remount per identity so edits and consent cannot follow a recycled cell.
+        // Remount per identity so hover and consent cannot follow a recycled cell.
         <Each of={[cell()]} key={(item) => item.id}>
           {(row) => (
             <View class="px-3 py-2 min-w-0">
-              <If when={!!row().message}>
-                <Message message={row().message!} actions={props} />
+              <If when={row().message?.role === "user"}>
+                <UserMessage
+                  message={row().message!}
+                  actions={props}
+                  onEdit={props.onEdit}
+                />
               </If>
-              <If when={!!row().plan}>
-                <Text class="text-(--text-size-12) text-muted-foreground">
-                  {row().plan}
-                </Text>
+              <If when={row().message?.role === "assistant"}>
+                <AssistantMessage message={row().message!} actions={props} />
               </If>
               <If when={!!row().event}>
                 <Decision ai={props.ai} event={row().event!} />

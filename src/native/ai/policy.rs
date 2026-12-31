@@ -35,7 +35,7 @@ pub(crate) enum Decision {
 }
 
 pub(crate) fn classify<T: AsRef<[u8]>>(mode: &str, argv: &[T]) -> Decision {
-    if mode != "agent"
+    if !matches!(mode, "ask" | "agent")
         || argv.len() > 1024
         || argv.iter().map(|a| a.as_ref().len()).sum::<usize>() > 65536
     {
@@ -67,10 +67,15 @@ pub(crate) fn classify<T: AsRef<[u8]>>(mode: &str, argv: &[T]) -> Decision {
         }
         params.push(s);
     }
-    command(
+    let decision = command(
         &String::from_utf8(verb.to_ascii_uppercase()).unwrap(),
         &params,
-    )
+    );
+    if mode == "ask" && decision != Decision::Read {
+        Decision::Deny
+    } else {
+        decision
+    }
 }
 
 fn command(verb: &str, a: &[&str]) -> Decision {
@@ -98,7 +103,8 @@ fn command(verb: &str, a: &[&str]) -> Decision {
         | "BLMOVE" | "BLMPOP" | "BRPOPLPUSH" | "BZPOPMAX" | "BZPOPMIN" | "BZMPOP" => Deny,
 
         "FERRIX.META" => read(n == 1),
-        "FERRIX.ANALYZE" | "PING" => read(n <= 1),
+        "FERRIX.ANALYZE" => read(n <= 1 || (n == 3 && positive(a[1]) && unsigned(a[2]))),
+        "PING" => read(n <= 1),
         v if v.starts_with("FERRIX.") => Deny,
         "DBSIZE" | "TIME" | "LASTSAVE" | "RANDOMKEY" => read(n == 0),
         "INFO" => {

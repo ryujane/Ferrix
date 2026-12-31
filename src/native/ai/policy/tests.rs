@@ -2,8 +2,8 @@ use super::{AiPreview, Decision::*, Redactor, UNTRUSTED_NOTICE, classify};
 use serde_json::{Value, json};
 
 #[test]
-fn tools_require_exact_agent_mode() {
-    for mode in ["ask", "ASK", "Agent", "agent ", "", "chat", "system"] {
+fn tools_require_an_exact_chat_mode() {
+    for mode in ["ASK", "Agent", "agent ", "", "chat", "system"] {
         for cmd in ["GET k", "SET k v", "FERRIX.META k", "module.extra"] {
             assert_eq!(
                 classify(mode, &cmd.split_whitespace().collect::<Vec<_>>()),
@@ -70,11 +70,9 @@ fn refuses_admin_code_execution_and_state_changes_even_if_renamed_in_case() {
         "FERRIX.RESET k",
         "RESTORE key 0 payload",
     ] {
-        assert_eq!(
-            classify("agent", &cmd.split_whitespace().collect::<Vec<_>>()),
-            Deny,
-            "{cmd}"
-        );
+        let argv = cmd.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(classify("agent", &argv), Deny, "{cmd}");
+        assert_eq!(classify("ask", &argv), Deny, "{cmd}");
     }
 }
 
@@ -138,11 +136,9 @@ fn exact_read_shapes_and_flags() {
         "xread count 10 streams k 0",
         "BITFIELD_RO k GET i8 0",
     ] {
-        assert_eq!(
-            classify("agent", &cmd.split_whitespace().collect::<Vec<_>>()),
-            Read,
-            "{cmd}"
-        );
+        let argv = cmd.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(classify("agent", &argv), Read, "{cmd}");
+        assert_eq!(classify("ask", &argv), Read, "{cmd}");
     }
     for cmd in [
         "GET",
@@ -169,38 +165,36 @@ fn exact_read_shapes_and_flags() {
 }
 
 #[test]
-fn write_and_unknown_are_distinct_and_never_remembered() {
-    for _ in 0..2 {
-        for cmd in [
-            "GETDEL k",
-            "GETEX k PERSIST",
-            "SET k v NX GET",
-            "hset k f v",
-            "mset a b c d",
-            "EXPIRE k 100 NX",
-            "rename a b",
-            "copy k dst REPLACE",
-            "UNLINK a b",
-            "LPOP k",
-            "sPop k",
-            "zadd k 1 v",
-            "xadd k * f v",
-            "xgroup create k g $",
-            "xreadgroup group g c STREAMS k >",
-            "BITFIELD k SET i8 0 1",
-            "JSON.SET k $ 1",
-            "SORT k sToRe dst",
-            "GEORADIUS k 0 0 1 m STOREDIST dst",
-        ] {
-            assert_eq!(
-                classify("agent", &cmd.split_whitespace().collect::<Vec<_>>()),
-                Write,
-                "{cmd}"
-            );
-        }
-        for name in ["GETX", "X.GET", "acme-new", "ACME_2", "SETUP"] {
-            assert_eq!(classify("agent", &[name, "k"]), Unknown);
-        }
+fn only_agent_can_request_writes_and_unknown_commands() {
+    for cmd in [
+        "GETDEL k",
+        "GETEX k PERSIST",
+        "SET k v NX GET",
+        "hset k f v",
+        "mset a b c d",
+        "EXPIRE k 100 NX",
+        "rename a b",
+        "copy k dst REPLACE",
+        "DEL a b",
+        "UNLINK a b",
+        "LPOP k",
+        "sPop k",
+        "zadd k 1 v",
+        "xadd k * f v",
+        "xgroup create k g $",
+        "xreadgroup group g c STREAMS k >",
+        "BITFIELD k SET i8 0 1",
+        "JSON.SET k $ 1",
+        "SORT k sToRe dst",
+        "GEORADIUS k 0 0 1 m STOREDIST dst",
+    ] {
+        let argv = cmd.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(classify("agent", &argv), Write, "{cmd}");
+        assert_eq!(classify("ask", &argv), Deny, "{cmd}");
+    }
+    for name in ["GETX", "X.GET", "acme-new", "ACME_2", "SETUP"] {
+        assert_eq!(classify("agent", &[name, "k"]), Unknown);
+        assert_eq!(classify("ask", &[name, "k"]), Deny);
     }
 }
 

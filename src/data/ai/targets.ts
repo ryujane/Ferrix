@@ -87,6 +87,7 @@ export function createTargets(
         bindings.set(bindings().filter((b) => b !== entry));
         failed();
       });
+    return entry.pending;
   }
 
   function forget(sessionId: string, targetId?: string) {
@@ -111,7 +112,11 @@ export function createTargets(
     bindings.set([...bindings()]);
   }
 
-  function revoke(sessionId: string, targetId?: string, onceOnly = false) {
+  function revoke(
+    sessionId: string,
+    targetId?: string,
+    scope: "all" | "once" | "local" = "all",
+  ) {
     const pending = [];
     for (const entry of bindings()) {
       if (
@@ -119,10 +124,10 @@ export function createTargets(
         (targetId && entry.target.id !== targetId)
       )
         continue;
-      if (onceOnly && !entry.once) continue;
+      if (scope === "once" && !entry.once) continue;
       entry.authorized = false;
       entry.once = false;
-      if (!onceOnly)
+      if (scope === "all")
         pending.push(client.revoke(sessionId, entry.target.id).catch(failed));
     }
     bindings.set([...bindings()]);
@@ -140,6 +145,23 @@ export function createTargets(
       !!lookup(sessionId, targetId)?.ready,
     pending: (s: AiSession) =>
       Promise.all(s.targets.map((t) => lookup(s.id, t.id)?.pending)),
+    discovery() {
+      // Keep the exact handles local. A reconnect can reuse both ID and generation.
+      const snapshot = hub.live();
+      const connections = snapshot.flatMap(({ id, name, session }) => {
+        const info = session.getInfo();
+        if (info.closed) return [];
+        const cluster = info.mode.toLowerCase() === "cluster";
+        return [{ id, name, generation: info.generation, cluster, database: cluster ? 0 : info.database }];
+      });
+      function current(target: AiTarget) {
+        const c = live(target.connectionId);
+        if (!c || c.session !== snapshot.find((s) => s.id === c.id)?.session) return false;
+        const info = c.session.getInfo();
+        return !info.closed && c.name === target.name && info.generation === target.generation;
+      }
+      return { connections, current };
+    },
     connections: () =>
       hub.live().flatMap((c) => {
         const info = c.session.getInfo();

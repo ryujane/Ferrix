@@ -1,7 +1,9 @@
 import {
+  cleanup,
   computed,
   effect,
   keymap,
+  linkedSignal,
   signal,
   Scroll,
   Text,
@@ -15,29 +17,25 @@ import { Icon } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
 import { useToast } from "../../components/toast";
 import { aiClient } from "../../data/ai/client";
-import type { AiTarget } from "../../data/ai/contract";
+import type { AiMessage, AiTarget } from "../../data/ai/contract";
 import type { AiContextActions } from "../../data/ai/context";
 import type { AiState } from "../../data/ai/state";
 import type { AiShortcuts } from "../../data/preferences";
 import { dropAttachments } from "./attachments";
-import { Composer } from "./composer";
+import { Composer, type Picker } from "./composer";
 import { History } from "./history";
 import { AiMessages } from "./messages";
 import { p } from "./panel-text";
 import { commands, type Command } from "./panel-values";
-import { ModelPicker, Parameters, Targets } from "./session-controls";
+import { Parameters, TargetPicker } from "./session-controls";
 
 type Page =
   | "chat"
   | "history"
   | "options"
   | "parameters"
-  | "targets"
   | "queue"
   | "clear"
-  | "model"
-  | "export"
-  | "help"
   | "compact";
 
 type PanelProps = {
@@ -47,6 +45,7 @@ type PanelProps = {
   shortcuts: AiShortcuts;
   onClose: () => void;
   onSettings: () => void;
+  onChatSettings: () => void;
   onUnlock: () => void;
   onOpenKey: (target: AiTarget, key: string) => void;
   onInsertCommand: (command: string, target?: AiTarget) => void;
@@ -55,10 +54,23 @@ type PanelProps = {
 
 export function AiPanel(props: PanelProps) {
   const ai = props.ai;
-  const page = signal<Page>("chat");
+  const toast = useToast();
+  // Navigation and focus belong to one opening of the dock.
+  const page = linkedSignal<Page>(() => {
+    void props.visible;
+    return "chat";
+  });
+  const focused = linkedSignal(() => {
+    void props.visible;
+    return false;
+  });
   const focusRequest = signal(0);
-  const focused = signal(false),
-    composing = signal(false);
+  const sessionId = computed(() => ai.current()?.id);
+  // Keep an edit separate from the session's saved text and attachments.
+  const editing = linkedSignal<AiMessage | undefined>(() => {
+    sessionId();
+    return undefined;
+  });
   const configured = computed(() =>
     ai
       .providers()
@@ -68,12 +80,37 @@ export function AiPanel(props: PanelProps) {
       ),
   );
   const chat = () => page() === "chat";
+  const composerVisible = computed(
+    () => props.visible && chat() && configured() && !!ai.current(),
+  );
+  const composing = linkedSignal(() => {
+    composerVisible();
+    return false;
+  });
+  const picker = linkedSignal<Picker>(() => {
+    page();
+    sessionId();
+    void props.visible;
+    return undefined;
+  });
+  function beginEdit(message: AiMessage) {
+    picker.set(undefined);
+    if (editing()?.id !== message.id) editing.set(message);
+    focusRequest.set(focusRequest() + 1);
+  }
   const title = () =>
     chat() ? ai.current()?.title || p("untitled") : p(page());
   const busy = () => !!ai.run();
-  const provider = () =>
-    ai.providers().find((provider) => provider.id === ai.current()?.providerId);
-  const back = () => page.set("chat");
+  function back() {
+    picker.set(undefined);
+    page.set("chat");
+  }
+  function toggleModels() {
+    if (!configured()) return settings();
+    if (!ai.current()) ai.ensure();
+    page.set("chat");
+    picker.set(picker() === "model" ? undefined : "model");
+  }
   function show(name: Page) {
     page.set(page() === name ? "chat" : name);
   }
@@ -85,44 +122,67 @@ export function AiPanel(props: PanelProps) {
     back();
     props.onSettings();
   }
+  function showInChat(name: "help" | "export") {
+    page.set("chat");
+    picker.set(name);
+  }
+  function dismiss() {
+    picker.set(undefined);
+    focusRequest.set(focusRequest() + 1);
+  }
   function command(name: Command) {
     switch (name) {
       case "new":
         return create();
+      case "clear":
+        return ai.clear();
       case "settings":
-        return settings();
+        return props.onChatSettings();
+      case "compact": {
+        const session = ai.current();
+        if (!session || session.messages.length <= session.summaryThrough) {
+          toast.info(p("nothingToCompact"));
+          return;
+        }
+        return ai.compact();
+      }
+      case "export":
+      case "help":
+        return showInChat(name);
+      case "model":
+        return toggleModels();
       case "ask":
       case "agent":
-        ai.setMode(name);
-        return;
-      default:
-        show(name);
+        return ai.setMode(name);
     }
   }
   effect(() => {
-    if (!props.visible) {
-      focused.set(false);
-      back();
-    }
-    if (!chat()) composing.set(false);
-  });
-  effect(() => {
-    if (!props.visible || !focused() || composing() || ai.loading()) return;
+    if (
+      !props.visible ||
+      (!focused() && !picker()) ||
+      composing() ||
+      ai.loading()
+    )
+      return;
     const keys = props.shortcuts;
+    const inline = picker() === "help" || picker() === "export";
     return keymap.bind(
       {
         [keys.newChat]: () => create(),
         [keys.history]: () => show("history"),
-        [keys.model]: () => show("model"),
+        [keys.model]: toggleModels,
         [keys.focusInput]: () => {
           if (!configured() || !ai.current()) return;
           back();
           focusRequest.set(focusRequest() + 1);
         },
         [keys.stop]: () => {
-          if (busy()) ai.stop();
+          if (picker()) dismiss();
+          else if (busy()) ai.stop();
+          else if (chat() && editing()) editing.set(undefined);
           else back();
         },
+        ...(inline ? { escape: dismiss } : {}),
       },
       { when: "always", forFocus: true },
     );
@@ -130,11 +190,11 @@ export function AiPanel(props: PanelProps) {
   return (
     <View
       testID="ai-panel"
-      class="flex-1 min-h-0 min-w-0 bg-panel"
+      class="flex-1 min-h-0 min-w-0"
       onFocusIn={() => focused.set(true)}
       onFocusOut={() => focused.set(false)}
       onFileDrop={(event) => {
-        if (props.visible && chat() && !ai.locked() && ai.current())
+        if (props.visible && chat() && !editing() && !ai.locked() && ai.current())
           void dropAttachments(ai, event);
       }}
     >
@@ -230,25 +290,6 @@ export function AiPanel(props: PanelProps) {
           </View>
         </If>
         <If when={chat()}>
-          <If when={configured() && !!ai.current()}>
-            <Button
-              testID="ai-model"
-              class="flex-row min-w-0 items-center px-3 gap-2 h-8 hover:bg-accent focus:ring-1 focus:ring-ring"
-              accessibilityLabel={p("model")}
-              onPress={() => show("model")}
-            >
-              <Icon name="zap" size={14} color={token("steel")} />
-              <Text
-                style={{ numberOfLines: 1 }}
-                class="flex-1 min-w-0 text-(--text-size-12) text-foreground"
-              >
-                {ai.model()
-                  ? `${provider()?.name} · ${ai.model()?.name || ai.model()?.id}`
-                  : p("chooseModel")}
-              </Text>
-              <Icon name="down" size={12} />
-            </Button>
-          </If>
           <If when={!!ai.current()?.temporary || busy()}>
             <View class="px-3 py-1 flex-row items-center gap-1 bg-inset">
               <Text
@@ -293,6 +334,7 @@ export function AiPanel(props: PanelProps) {
           <If when={!!ai.current()?.messages.length || busy()}>
             <AiMessages
               ai={ai}
+              onEdit={configured() ? beginEdit : undefined}
               onOpenKey={props.onOpenKey}
               onInsertCommand={props.onInsertCommand}
               onOpenConsole={props.onOpenConsole}
@@ -301,29 +343,50 @@ export function AiPanel(props: PanelProps) {
           <If when={!ai.current()?.messages.length && !busy() && configured()}>
             <Welcome ai={ai} create={() => create()} />
           </If>
+          <If when={picker() === "help" || picker() === "export"}>
+            <View class="mx-2 rounded-lg border border-border-strong bg-panel p-2 gap-1.5">
+              <View class="flex-row items-center gap-2">
+                <Text class="flex-1 text-(--text-size-13) font-semibold text-foreground">
+                  {p(picker() === "export" ? "export" : "help")}
+                </Text>
+                <IconButton
+                  testID="ai-command-dismiss"
+                  icon="close"
+                  size={24}
+                  label={p("dismiss")}
+                  onPress={dismiss}
+                />
+              </View>
+              <If when={picker() === "help"}>
+                <CommandHelp ai={ai} shortcuts={props.shortcuts} />
+              </If>
+              <If when={picker() === "export"}>
+                <ExportChat ai={ai} dismiss={dismiss} />
+              </If>
+            </View>
+          </If>
           <If when={configured() && !!ai.current()}>
             <Composer
               ai={ai}
               context={props.context}
               visible={props.visible}
               focusRequest={focusRequest()}
+              editing={editing()}
+              setEditing={editing.set}
               sendKey={props.shortcuts.send}
               stopKey={props.shortcuts.stop}
               onCompose={composing.set}
               onCommand={command}
-              onTargets={() => show("targets")}
+              onUsage={() => show("compact")}
+              onManageModels={settings}
+              picker={picker()}
+              setPicker={picker.set}
               onQueue={() => show("queue")}
             />
           </If>
         </If>
         <If when={page() === "history"}>
           <History ai={ai} back={back} />
-        </If>
-        <If when={page() === "model"}>
-          <ModelPicker ai={ai} back={back} settings={settings} />
-        </If>
-        <If when={page() === "targets"}>
-          <Targets ai={ai} back={back} />
         </If>
         <If when={page() === "parameters"}>
           <Parameters ai={ai} back={back} />
@@ -339,10 +402,11 @@ export function AiPanel(props: PanelProps) {
               onPress={() => create(true)}
             />
             <If when={!!ai.current()}>
-              <Action
-                label={p("targets")}
-                icon="database"
-                onPress={() => show("targets")}
+              <TargetPicker
+                ai={ai}
+                options
+                open={picker() === "targets"}
+                setOpen={(open) => picker.set(open ? "targets" : undefined)}
               />
               <Action
                 label={p("parameters")}
@@ -373,7 +437,7 @@ export function AiPanel(props: PanelProps) {
               <Action
                 label={p("export")}
                 icon="download"
-                onPress={() => show("export")}
+                onPress={() => showInChat("export")}
               />
               <Action
                 label={p("clear")}
@@ -385,46 +449,12 @@ export function AiPanel(props: PanelProps) {
             <Action
               label={p("help")}
               icon="help"
-              onPress={() => show("help")}
+              onPress={() => showInChat("help")}
             />
             <Action label={p("settings")} icon="settings" onPress={settings} />
           </Scroll>
         </If>
-        <If when={page() === "help"}>
-          <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-2">
-            <Hint>{p("helpText")}</Hint>
-            {commands.map((name) => (
-              <Text class="text-(--text-size-12) text-foreground">
-                /{name} · {p(name)}
-              </Text>
-            ))}
-            {ai.preferences().templates.map((t) => (
-              <Text class="text-(--text-size-12) text-steel">
-                /{t.name} · {p("template")}
-              </Text>
-            ))}
-            {(
-              [
-                "newChat",
-                "history",
-                "model",
-                "focusInput",
-                "stop",
-                "send",
-              ] as const
-            ).map((key) => (
-              <Hint>
-                {keymap.label(props.shortcuts[key])} ·{" "}
-                {p(key === "newChat" ? "new" : key)}
-              </Hint>
-            ))}
-          </Scroll>
-        </If>
-        <If
-          when={
-            page() === "clear" || page() === "compact" || page() === "export"
-          }
-        >
+        <If when={page() === "clear" || page() === "compact"}>
           <SessionAction ai={ai} action={page()} back={back} />
         </If>
       </If>
@@ -437,10 +467,9 @@ function Welcome(props: { ai: AiState; create: () => void }) {
   const prompts = () =>
     ai.attachments().length
       ? ["explain", "risks", "optimize"]
-      : ai.current()?.targets.length
-        ? ai.current()?.mode === "agent"
-          ? ["memory", "latency", "health"]
-          : ["latency", "expiry", "index"]
+      : ai.model()?.tools !== "no" &&
+          ai.current()?.targets.some((t) => ai.bound(t.id))
+        ? ["memory", "latency", "health"]
         : ["structure", "expiry", "index"];
   function suggest(text: string) {
     if (!ai.current()) props.create();
@@ -453,6 +482,9 @@ function Welcome(props: { ai: AiState; create: () => void }) {
         {p("welcome")}
       </Text>
       <Hint>{p(ai.current()?.temporary ? "private" : "storage")}</Hint>
+      <If when={ai.model()?.tools !== "no" && ai.connections().length > 0}>
+        <Hint>{p("targetHelp")}</Hint>
+      </If>
       {prompts().map((key) => (
         <Button
           class="flex-row items-center gap-2 p-3 bg-inset rounded-md hover:bg-accent focus:ring-1 focus:ring-ring"
@@ -544,18 +576,53 @@ function Queue(props: { ai: AiState; back: () => void }) {
   );
 }
 
-function SessionAction(props: { ai: AiState; action: Page; back: () => void }) {
+function CommandHelp(props: { ai: AiState; shortcuts: AiShortcuts }) {
+  const keys = ["newChat", "history", "model", "focusInput", "stop", "send"] as const;
+  return (
+    <Scroll testID="ai-command-help" class="max-h-56 shrink min-h-0" contentClass="pr-2 gap-1.5">
+      <Hint>{p("helpText")}</Hint>
+      <View class="h-px bg-border" />
+      {commands.map((name) => (
+        <View class="flex-row items-center gap-2">
+          <Text class="w-20 font-mono text-(--text-size-12) text-steel">/{name}</Text>
+          <Text class="flex-1 text-(--text-size-12) text-foreground">{p(name)}</Text>
+        </View>
+      ))}
+      {props.ai.preferences().templates.map((template) => (
+        <Text class="text-(--text-size-12) text-steel">
+          /{template.name} · {p("template")}
+        </Text>
+      ))}
+      <View class="h-px bg-border" />
+      {keys.map((key) => (
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-(--text-size-12) text-muted-foreground">
+            {p(key === "newChat" ? "new" : key)}
+          </Text>
+          <Text class="text-(--text-size-12) text-foreground">
+            {keymap.label(props.shortcuts[key])}
+          </Text>
+        </View>
+      ))}
+    </Scroll>
+  );
+}
+
+function ExportChat(props: { ai: AiState; dismiss: () => void }) {
   const ai = props.ai;
   const toast = useToast();
   const saving = signal(false);
-  const totals = computed(() => ai.totals());
   const id = ai.current()?.id;
+  let active = true;
+  cleanup(() => { active = false; });
   async function save(format: "md" | "json") {
     if (!id || id !== ai.current()?.id || saving()) return;
     saving.set(true);
     try {
-      if (await aiClient.saveFile(format, ai.exportSession(format, id)))
+      if (await aiClient.saveFile(format, ai.exportSession(format, id))) {
         toast.success(p("saved"));
+        if (active) props.dismiss();
+      }
     } catch {
       toast.error(p("saveError"));
     } finally {
@@ -563,12 +630,9 @@ function SessionAction(props: { ai: AiState; action: Page; back: () => void }) {
     }
   }
   return (
-    <Scroll class="flex-1 min-h-0" contentClass="p-4 gap-3">
-      <Text class="text-(--text-size-13) font-semibold text-foreground">
-        {ai.current()?.title || p("untitled")}
-      </Text>
-      <If when={props.action === "export"}>
-        <Hint>{p("exportHelp")}</Hint>
+    <View testID="ai-command-export" class="gap-2">
+      <Hint>{p("exportHelp")}</Hint>
+      <View class="flex-row items-center gap-2">
         <Action
           icon="download"
           disabled={saving()}
@@ -581,7 +645,20 @@ function SessionAction(props: { ai: AiState; action: Page; back: () => void }) {
           label="JSON"
           onPress={() => void save("json")}
         />
-      </If>
+      </View>
+    </View>
+  );
+}
+
+function SessionAction(props: { ai: AiState; action: Page; back: () => void }) {
+  const ai = props.ai;
+  const totals = computed(() => ai.totals());
+  const id = ai.current()?.id;
+  return (
+    <Scroll class="flex-1 min-h-0" contentClass="p-4 gap-3">
+      <Text class="text-(--text-size-13) font-semibold text-foreground">
+        {ai.current()?.title || p("untitled")}
+      </Text>
       <If when={props.action === "compact"}>
         <Text class="text-(--text-size-12) text-steel">
           {p("estimate")} · {ai.context().tokens} / {ai.context().limit || "—"}

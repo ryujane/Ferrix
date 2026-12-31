@@ -96,13 +96,14 @@ fn append_turn(protocol: &str, input: &mut Vec<Value>, turn: &Turn) -> Result<()
     }
     input.extend(turn.reply.continuation.iter().cloned());
     let mut results = Vec::new();
-    for (call, output) in turn.reply.calls.iter().zip(&turn.results) {
+    for (call, result) in turn.reply.calls.iter().zip(&turn.results) {
+        let output = &result.content;
         match protocol {
             "openai" => input.push(json!({"role":"tool","tool_call_id":call.id,"content":output})),
             "responses" => {
                 input.push(json!({"type":"function_call_output","call_id":call.id,"output":output}))
             }
-            _ => results.push(json!({"type":"tool_result","tool_use_id":call.id,"content":output})),
+            _ => results.push(json!({"type":"tool_result","tool_use_id":call.id,"content":output,"is_error":result.is_error})),
         }
     }
     if !results.is_empty() {

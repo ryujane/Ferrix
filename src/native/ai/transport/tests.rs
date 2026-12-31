@@ -229,7 +229,14 @@ fn fragmented(protocol: &str, events: &[Value]) -> Reply {
 }
 
 fn follow_up(protocol: &str, reply: Reply) -> Value {
-    let results = vec!["result".into(); reply.calls.len()];
+    let results = reply
+        .calls
+        .iter()
+        .map(|call| ToolResult {
+            is_error: !call.arguments.is_object(),
+            content: "result".into(),
+        })
+        .collect();
     let turn = Turn { reply, results };
     request::body(
         &provider(protocol).provider,
@@ -265,6 +272,49 @@ fn fragmented_chat_interleaves_calls_and_final_usage_without_raw_reasoning() {
     let body = follow_up("openai", reply);
     assert_eq!(body["messages"][1]["tool_call_id"], "a");
     assert_eq!(body["messages"][2]["tool_call_id"], "b");
+}
+
+#[test]
+fn completed_blocks_keep_summary_order_without_repeating_streamed_prefixes() {
+    let message = |text: &str| json!({"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":text}]});
+    let summary =
+        |text: &str| json!({"type":"reasoning", "summary":[{"type":"summary_text", "text":text}]});
+    let responses = json!({"status":"completed", "output":[
+        message("正文"), summary("说明"), message("后续"), summary("摘要"), message("结论")
+    ]});
+    let anthropic = json!({"stop_reason":"end_turn", "content":[
+        {"type":"text", "text":"正文"}, {"type":"thinking", "thinking":"说明"},
+        {"type":"text", "text":"后续"}, {"type":"thinking", "thinking":"摘要"},
+        {"type":"text", "text":"结论"}
+    ]});
+    for (protocol, body) in [("responses", responses), ("anthropic", anthropic)] {
+        let reply = response::parse(protocol, &body).unwrap();
+        let mut pieces = Vec::new();
+        let collect = |part| match part {
+            Delta::Text(s) => format!("text {s}"),
+            Delta::Summary(s) => format!("summary {s}"),
+        };
+        reply
+            .emit_remaining("", "", &mut |part| pieces.push(collect(part)))
+            .unwrap();
+        assert_eq!(
+            pieces,
+            [
+                "text 正文",
+                "summary 说明",
+                "text 后续",
+                "summary 摘要",
+                "text 结论"
+            ]
+        );
+        pieces.clear();
+        reply
+            .emit_remaining("正文后", "说明", &mut |part| {
+                pieces.push(collect(part))
+            })
+            .unwrap();
+        assert_eq!(pieces, ["text 续", "summary 摘要", "text 结论"]);
+    }
 }
 
 #[test]
@@ -321,6 +371,17 @@ fn anthropic_keeps_signatures_private_and_merges_cumulative_usage() {
     let body = follow_up("anthropic", reply);
     assert_eq!(body["messages"][0]["content"][0]["signature"], "signature");
     assert_eq!(body["messages"][1]["content"][0]["tool_use_id"], "c");
+    let reply = response::parse(
+        "anthropic",
+        &json!({"stop_reason":"tool_use","content":[
+            {"type":"tool_use","id":"bad","name":"read","input":[]},
+            {"type":"tool_use","id":"good","name":"read","input":{}}
+        ]}),
+    )
+    .unwrap();
+    let body = follow_up("anthropic", reply);
+    assert_eq!(body["messages"][1]["content"][0]["is_error"], true);
+    assert_eq!(body["messages"][1]["content"][1]["is_error"], false);
 }
 
 async fn listener() -> TcpListener {
@@ -390,12 +451,110 @@ async fn models_use_custom_headers_and_bypass_proxy_for_localhost() {
             r#"{"data":[{"id":"b"},{"id":"a"},{"id":"a"}]}"#
         )
     );
-    assert_eq!(result.unwrap(), ["a", "b"]);
+    assert_eq!(json!(result.unwrap()), json!([{"id":"a"}, {"id":"b"}]));
     assert!(request.starts_with("GET /v1/models HTTP/1.1"));
     assert!(request.contains("anthropic-version: 2023-06-01"));
     assert!(request.contains("x-api-key: synthetic-key"));
     assert!(request.contains("x-tenant: demo"));
     assert!(!request.contains("authorization:"));
+}
+
+#[tokio::test]
+async fn models_use_the_configured_prefix_and_bearer_without_a_chat_request() {
+    let server = listener().await;
+    let cancel = CancellationToken::new();
+    for (path, full, expected, body) in [
+        (
+            "/gateway/v1/",
+            false,
+            "/gateway/v1/models",
+            r#"{"data":[{"id":"alpha","name":"Display name"},"beta"]}"#,
+        ),
+        (
+            "/chat/completions",
+            true,
+            "/models",
+            r#"{"models":[{"model":"beta","name":"Display name"},{"name":"alpha"}]}"#,
+        ),
+        ("/v1", false, "/v1/models", r#"["beta","alpha","beta"]"#),
+    ] {
+        let mut p = local(&server, "openai");
+        p.provider.base_url.push_str(path);
+        p.provider.full_url = full;
+        p.provider.auth = "bearer".into();
+        p.secret.api_key = Some("synthetic-key".into());
+        let (result, request) = tokio::join!(
+            list_models(&p, &cancel),
+            respond(&server, "application/json", body)
+        );
+        assert_eq!(
+            json!(result.unwrap()),
+            json!([{"id":"alpha"}, {"id":"beta"}])
+        );
+        assert!(request.starts_with(&format!("GET {expected} HTTP/1.1\r\n")));
+        assert!(request.contains("authorization: Bearer synthetic-key\r\n"));
+        assert!(request.ends_with("\r\n\r\n"));
+    }
+}
+
+#[test]
+fn models_normalize_gateway_prices_limits_and_modalities() {
+    let catalog = json!({"data":[{
+        "id":"vendor/chat", "name":"not forwarded", "description":"not forwarded",
+        "pricing":{"prompt":"0.0000002", "completion":0.0000012,
+            "input_cache_read":"0", "input_cache_write":"2.5e-7"},
+        "context_length":128000,"top_provider":{"max_completion_tokens":16384},
+        "architecture":{"input_modalities":["text","image"],"output_modalities":["text","image"]},
+        "supported_parameters":["tools","reasoning_effort"]
+    }]});
+    assert_eq!(
+        json!(models::discover(&catalog).unwrap()),
+        json!([{
+            "id":"vendor/chat", "inputPrice":0.2, "outputPrice":1.2, "cachedPrice":0.0, "cacheWritePrice":0.25,
+            "contextWindow":128000,"maxTokens":16384,"vision":"yes","imageOutput":true,
+            "embedding":false,"tools":"yes","reasoning":"yes"
+        }])
+    );
+}
+
+#[test]
+fn models_normalize_native_capabilities_and_ignore_invalid_optional_fields() {
+    let catalog = json!({"models":[
+        {"id":"a","context_window":1048576,"max_output_tokens":393216,"input_modalities":["text"],
+         "output_modalities":["text"],"effort":{"supported_levels":["low","high","max","unknown","high"]}},
+        {"id":"b","max_input_tokens":200000,"max_tokens":32000,"capabilities":{
+          "image_input":{"supported":true},"thinking":{"supported":true},"effort":{"high":{"supported":true},"low":{"supported":false}}}},
+        {"id":"c","pricing":{"prompt":"-1","completion":"NaN","input_cache_read":-2,"input_cache_write":"1e308"},
+          "context_length":0, "max_output_tokens":4294967296u64, "supported_parameters":[],"input_modalities":[1]},
+        {"name":"d","inputTokenLimit":8192,"outputTokenLimit":512,"supportedGenerationMethods":["embedContent"]},
+        {"id":"e","pricing":{"currency":"CNY","prompt":"0.1"}},
+        {"id":"f","pricing":{"unit":"million_tokens","prompt":"0.1"}}
+    ]});
+    assert_eq!(
+        json!(models::discover(&catalog).unwrap()),
+        json!([
+            {"id":"a","contextWindow":1048576,"maxTokens":393216,"vision":"no","imageOutput":false,"embedding":false,"reasoning":"yes","supportedEfforts":["low","high","max"]},
+            {"id":"b","contextWindow":200000,"maxTokens":32000,"vision":"yes","reasoning":"yes","supportedEfforts":["high"]},
+            {"id":"c"},
+            {"id":"d","contextWindow":8192,"maxTokens":512,"embedding":true},
+            {"id":"e"},{"id":"f"}
+        ])
+    );
+}
+
+#[test]
+fn models_distinguish_empty_lists_from_invalid_responses() {
+    assert!(models::discover(&json!({"data": []})).unwrap().is_empty());
+    for invalid in [
+        json!({}),
+        json!({"models": [{"id": 1, "name": "display"}]}),
+        json!({"data": [{"id": "ok"}, {}]}),
+        json!([" "]),
+        json!(["bad\nid"]),
+        json!(["x".repeat(513)]),
+    ] {
+        assert!(models::discover(&invalid).is_err());
+    }
 }
 
 #[tokio::test]
@@ -613,12 +772,14 @@ async fn authenticated_proxies_only_receive_tunnel_credentials() {
 }
 
 #[test]
-fn duplicate_ids_malformed_arguments_and_incomplete_tool_output_are_rejected() {
+fn completed_invalid_arguments_keep_their_call_id_but_ambiguous_or_incomplete_calls_fail() {
     let f = json!({"type":"function_call","call_id":"a","name":"read","arguments":"{}"});
+    let reply = response::parse("responses", &json!({"status":"completed","output":[{"type":"function_call","call_id":"a","name":"read","arguments":"{"}]})).unwrap();
+    assert!(!reply.calls[0].arguments.is_object());
+    assert_eq!(follow_up("responses", reply)["input"][1]["call_id"], "a");
     for result in [
         json!({"status":"completed","output":[f,f]}),
         json!({"status":"incomplete","output":[f]}),
-        json!({"status":"completed","output":[{"type":"function_call","call_id":"a","name":"read","arguments":"{"}]}),
     ] {
         assert!(response::parse("responses", &result).is_err());
     }

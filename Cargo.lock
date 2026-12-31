@@ -3540,6 +3540,7 @@ dependencies = [
  "deser-pickle",
  "deser-value",
  "flate2",
+ "futures-util",
  "keepass",
  "keyring",
  "lz4_flex",

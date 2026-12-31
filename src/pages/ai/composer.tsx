@@ -3,6 +3,7 @@ import {
   effect,
   keymap,
   List,
+  Scroll,
   signal,
   Text,
   token,
@@ -11,31 +12,50 @@ import {
   type InputRef,
   type ListRef,
 } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Select } from "nsh/base";
 import { Action } from "../../components/action";
+import { Icon } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
+import { Tooltip } from "../../components/tooltip";
 import type { AiContextActions } from "../../data/ai/context";
+import type { AiMessage } from "../../data/ai/contract";
 import type { AiState } from "../../data/ai/state";
 import {
   addAttachment,
   AiAttachments,
+  AttachmentList,
   pasteAttachments,
   pasteMaxSize,
 } from "./attachments";
+import { m } from "./messages/labels";
+import { ModelPicker } from "./model-picker";
 import { p } from "./panel-text";
 import { commands, trigger, type Command } from "./panel-values";
+import { TargetPicker } from "./session-controls";
+
+export type Picker = "model" | "targets" | "help" | "export" | undefined;
 
 type Suggestion = { id: string; label: string; apply: () => void };
+
+const modes = [
+  { value: "ask", title: "Ask" },
+  { value: "agent", title: "Agent" },
+];
 
 export function Composer(props: {
   ai: AiState;
   context: AiContextActions;
   visible: boolean;
   focusRequest: number;
+  editing?: AiMessage;
+  setEditing: (message: AiMessage | undefined) => void;
   sendKey: string;
   stopKey: string;
   onCommand: (command: Command) => void;
-  onTargets: () => void;
+  onUsage: () => void;
+  onManageModels: () => void;
+  picker: Picker;
+  setPicker: (picker: Picker) => void;
   onQueue: () => void;
   onCompose: (active: boolean) => void;
 }) {
@@ -48,16 +68,16 @@ export function Composer(props: {
     cursor = signal(0),
     selected = signal(0),
     dismissed = signal(false);
-  const draft = () => ai.current()?.draft ?? "";
+  const draft = () => props.editing?.content ?? ai.current()?.draft ?? "";
   const mode = () => ai.current()?.mode ?? "ask";
-  const targets = () => ai.current()?.targets ?? [];
-  const label = () =>
-    targets()
-      .map((t) => `${t.name} · DB${t.database}`)
-      .join(", ") || p("targets");
-  const enabled = () => !!ai.model() && !ai.locked();
-  const hasContent = () => !!draft().trim() || !!ai.attachments().length;
   const busy = () => !!ai.run() || !!ai.queue().length;
+  const enabled = () =>
+    !!ai.model() && !ai.locked() && (!props.editing || !busy());
+  const hasContent = () =>
+    !!draft().trim() ||
+    (props.editing ? !!props.editing.attachments?.length : !!ai.attachments().length);
+  const sendLabel = () =>
+    props.editing ? m("resend") : p(busy() ? "addToQueue" : "send");
   const sessionId = computed(() => ai.current()?.id);
   effect(() => {
     sessionId();
@@ -67,7 +87,10 @@ export function Composer(props: {
   });
 
   function change(value: string) {
-    ai.setDraft(value);
+    if (props.picker === "help" || props.picker === "export")
+      props.setPicker(undefined);
+    if (props.editing) props.setEditing({ ...props.editing, content: value });
+    else ai.setDraft(value);
     cursor.set(value.length);
     selected.set(0);
     dismissed.set(false);
@@ -83,12 +106,14 @@ export function Composer(props: {
     }, 0);
   }
   function command(name: Command) {
+    if (name === "clear" && ai.run()) return;
     replace("");
     props.onCommand(name);
   }
-  const match = computed(() =>
-    dismissed() || composing() ? undefined : trigger(draft(), cursor()),
+  const triggerAtCursor = computed(() =>
+    props.editing || composing() ? undefined : trigger(draft(), cursor()),
   );
+  const match = () => dismissed() ? undefined : triggerAtCursor();
   const suggestions = computed((): Suggestion[] => {
     const item = match();
     if (!item) return [];
@@ -135,25 +160,27 @@ export function Composer(props: {
   }
   function submit() {
     if (composing() || !props.visible) return;
-    const item = match();
-    if (item) {
-      // Only an exact slash command runs on Enter. Tab and a click are
-      // explicit completions, including for a partially typed command.
-      if (
-        item.kind === "command" &&
-        commands.some((name) => name === item.query)
-      ) {
-        command(item.query as Command);
-      } else if (
-        candidate() &&
-        (item.kind === "reference" || candidate().id.startsWith("template-"))
-      ) {
-        candidate().apply();
-      }
+    const item = triggerAtCursor();
+    const name = item?.kind === "command"
+      ? commands.find((command) => command === item.query)
+      : undefined;
+    if (name) {
+      // After Escape, restore the choices before acting on a built-in command.
+      if (dismissed()) {
+        dismissed.set(false);
+        input()?.focus();
+      } else command(name);
+      return;
+    }
+    if (item && !dismissed()) {
+      const choice = candidate();
+      if (choice && (item.kind === "reference" || choice.id.startsWith("template-")))
+        choice.apply();
       return;
     }
     if (!enabled() || !hasContent()) return;
-    ai.send();
+    if (props.editing) ai.edit(props.editing.id, draft());
+    else ai.send();
     input()?.focus();
   }
   effect(() => {
@@ -175,7 +202,13 @@ export function Composer(props: {
       {
         up: () => move(-1),
         down: () => move(1),
-        tab: () => candidate()?.apply(),
+        tab: () => {
+          const item = candidate();
+          if (!item) return;
+          if (match()?.kind === "command" && !item.id.startsWith("template-"))
+            change(`/${item.id}`);
+          else item.apply();
+        },
         escape: () => {
           if (ai.run() && props.stopKey === "escape") ai.stop();
           else dismissed.set(true);
@@ -201,23 +234,15 @@ export function Composer(props: {
         />
       </If>
       <View class="flex-row items-center gap-1">
-        <Button
-          testID="ai-targets"
-          accessibilityLabel={label()}
-          class="flex-1 min-w-0 rounded px-1 py-1 hover:bg-accent focus:ring-1 focus:ring-ring"
-          onPress={props.onTargets}
-        >
-          <Text
-            style={{ numberOfLines: 1 }}
-            class="text-(--text-size-11) text-steel"
-          >
-            {label()}
-          </Text>
-        </Button>
+        <TargetPicker
+          ai={ai}
+          open={props.picker === "targets"}
+          setOpen={(open) => props.setPicker(open ? "targets" : undefined)}
+        />
         <Button
           testID="ai-usage"
           accessibilityLabel={p("compact")}
-          onPress={() => props.onCommand("compact")}
+          onPress={props.onUsage}
           class="rounded px-1 py-1 hover:bg-accent focus:ring-1 focus:ring-ring"
         >
           <Text
@@ -231,7 +256,13 @@ export function Composer(props: {
         </Button>
       </View>
       <View class="rounded-lg bg-chrome border border-border-strong focus-within:border-steel p-1 gap-1">
-        <AiAttachments ai={ai} />
+        <If when={!!props.editing} else={<AiAttachments ai={ai} />}>
+          <If when={!!props.editing?.attachments?.length}>
+            <Scroll class="max-h-48" contentClass="gap-1">
+              <AttachmentList items={props.editing?.attachments ?? []} />
+            </Scroll>
+          </If>
+        </If>
         <If when={!!match()}>
           <View class="rounded-md bg-panel p-1">
             {!suggestions().length && (
@@ -257,6 +288,7 @@ export function Composer(props: {
                 <Button
                   class={`h-7 px-2 justify-center rounded ${candidate()?.id === item().id ? "bg-selected" : "hover:bg-accent"}`}
                   accessibilityLabel={item().label}
+                  disabled={match()?.kind === "command" && item().id === "clear" && !!ai.run()}
                   onPress={() => item().apply()}
                 >
                   <Text
@@ -304,9 +336,9 @@ export function Composer(props: {
               event.uris.length ||
               event.files.length ||
               event.tooLarge.length
-            )
-              void pasteAttachments(ai, event);
-            else if (event.text) input()?.insertText(event.text);
+            ) {
+              if (!props.editing) void pasteAttachments(ai, event);
+            } else if (event.text) input()?.insertText(event.text);
           }}
           pasteMaxSize={pasteMaxSize}
           autoCorrect={false}
@@ -317,39 +349,61 @@ export function Composer(props: {
           onSubmit={submit}
         />
         <View class="flex-row items-center gap-1">
-          <IconButton
-            testID="ai-attach"
-            label={p("attach")}
-            size={28}
-            icon="plus"
-            onPress={() => void addAttachment(ai)}
-          />
-          <Button
-            class="h-7 w-7 items-center justify-center rounded hover:bg-accent focus:ring-1 focus:ring-ring"
-            accessibilityLabel={p("reference")}
-            onPress={replaceReference}
+          <If
+            when={!!props.editing}
+            else={
+              <>
+                <IconButton
+                  testID="ai-attach"
+                  label={p("attach")}
+                  size={28}
+                  icon="plus"
+                  onPress={() => void addAttachment(ai)}
+                />
+                <Button
+                  class="h-7 w-7 items-center justify-center rounded hover:bg-accent focus:ring-1 focus:ring-ring"
+                  accessibilityLabel={p("reference")}
+                  onPress={replaceReference}
+                >
+                  <Text class="text-(--text-size-14) font-medium text-foreground">
+                    @
+                  </Text>
+                </Button>
+              </>
+            }
           >
-            <Text class="text-(--text-size-14) font-medium text-foreground">
-              @
-            </Text>
-          </Button>
-          <Action
-            testID="ai-ask"
-            compact
-            label="Ask"
+            <Action
+              compact
+              testID="ai-edit-cancel"
+              label={m("cancel")}
+              onPress={() => {
+                props.setEditing(undefined);
+                input()?.focus();
+              }}
+            />
+          </If>
+          <Select
+            testID="ai-mode"
+            accessibilityLabel={p("mode")}
+            items={modes}
+            value={mode()}
             disabled={busy()}
-            selected={mode() === "ask"}
-            onPress={() => ai.setMode("ask")}
+            onChange={({ value }) => {
+              if (value === "ask" || value === "agent") ai.setMode(value);
+            }}
+            placement="top"
+            cover={false}
+            popupClass="min-w-28 rounded-md border border-border-strong bg-elevated p-1 shadow-xl"
+            itemClass="min-h-8 p-2 rounded text-center text-(--text-size-12)/(--line-height-16) text-foreground focus:bg-accent selected:bg-selected"
+            trigger={
+              <View class="h-7 w-[76px] px-2 flex-row items-center rounded-md border border-border bg-inset hover:bg-accent focus:ring-1 focus:ring-ring disabled:opacity-35">
+                <Text class="flex-1 text-(--text-size-12) font-medium text-foreground">
+                  {mode() === "agent" ? "Agent" : "Ask"}
+                </Text>
+                <Icon name="down" size={12} />
+              </View>
+            }
           />
-          <Action
-            testID="ai-agent"
-            compact
-            label="Agent"
-            disabled={busy()}
-            selected={mode() === "agent"}
-            onPress={() => ai.setMode("agent")}
-          />
-          <View class="flex-1" />
           <If when={!!ai.run()}>
             <IconButton
               testID="ai-stop"
@@ -360,16 +414,22 @@ export function Composer(props: {
               onPress={() => ai.stop()}
             />
           </If>
+          <ModelPicker
+            ai={ai}
+            open={props.picker === "model"}
+            setOpen={(open) => props.setPicker(open ? "model" : undefined)}
+            settings={props.onManageModels}
+            onSelect={() => input()?.focus()}
+          />
           <Button
             testID="ai-send"
-            accessibilityLabel={p(busy() ? "queue" : "send")}
+            accessibilityLabel={sendLabel()}
+            tooltip={<Tooltip label={sendLabel()} />}
             disabled={composing() || !hasContent() || (!enabled() && !match())}
-            class="h-8 px-2 justify-center rounded-md bg-primary hover:bg-primary/85 disabled:opacity-35 focus:ring-1 focus:ring-ring"
+            class="h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary hover:bg-primary/85 active:opacity-60 disabled:opacity-35 focus:ring-1 focus:ring-ring"
             onPress={submit}
           >
-            <Text class="text-(--text-size-12) font-medium text-primary-foreground">
-              {p(busy() ? "queue" : "send")}
-            </Text>
+            <Icon name="send" size={16} color={token("primary-foreground")} />
           </Button>
         </View>
       </View>
@@ -377,8 +437,8 @@ export function Composer(props: {
         style={{ numberOfLines: 1 }}
         class="px-1 text-(--text-size-10) text-faint"
       >
-        {p(mode() === "ask" ? "askHint" : "agentHint")} ·{" "}
-        {keymap.label(props.sendKey)} {p("send")}
+        {props.editing ? m("edit") : p(mode() === "ask" ? "askHint" : "agentHint")} ·{" "}
+        {keymap.label(props.sendKey)} {props.editing ? m("resend") : p("send")}
       </Text>
     </View>
   );

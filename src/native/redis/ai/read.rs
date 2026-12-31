@@ -168,7 +168,7 @@ impl Worker {
         let mut args = if analyze {
             vec![
                 "SCAN".into(),
-                "0".into(),
+                argv.get(3).cloned().unwrap_or_else(|| "0".into()),
                 "MATCH".into(),
                 argv.get(1).cloned().unwrap_or_else(|| "*".into()),
             ]
@@ -243,6 +243,22 @@ impl Worker {
             scope["sampleMemoryBytes"] = json!(memory);
             scope["expiringKeys"] = json!(expiring);
             scope["persistentKeys"] = json!(persistent);
+            if let Some(top) = argv.get(2) {
+                let top = top.parse::<usize>().map_err(|_| invalid())?.min(ROWS);
+                // Rank the whole sample before applying the response byte limit.
+                // Binary names and keys gone before MEMORY USAGE cannot be ranked.
+                data.retain(|item| item["memoryBytes"].is_u64());
+                scope["measured"] = json!(data.len());
+                scope["rankLimit"] = json!(top);
+                data.sort_unstable_by(|a, b| {
+                    b["memoryBytes"]
+                        .as_u64()
+                        .cmp(&a["memoryBytes"].as_u64())
+                        .then_with(|| a["key"].as_str().cmp(&b["key"].as_str()))
+                });
+                sample.truncated |= data.len() > top;
+                data.truncate(top);
+            }
         }
         Ok(sample.finish(Value::Array(data), scope))
     }

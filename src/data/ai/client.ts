@@ -16,6 +16,7 @@ import type {
   AiSnapshot,
   AiTarget,
   AiTestResult,
+  DiscoveredModel,
 } from "./contract";
 
 // Keep serialization at the native boundary. No network calls, credentials,
@@ -28,8 +29,16 @@ export const aiClient = {
   async load() {
     return snapshot(await AiStore.load());
   },
-  async saveProvider(input: AiProviderInput) {
-    return snapshot(await AiStore.saveProvider(JSON.stringify(input)));
+  async cachedModels(id: string): Promise<DiscoveredModel[]> {
+    return JSON.parse(await AiStore.cachedModels(id));
+  },
+  async saveProvider(input: AiProviderInput, catalog?: DiscoveredModel[]) {
+    return snapshot(
+      await AiStore.saveProvider(
+        JSON.stringify(input),
+        JSON.stringify(catalog),
+      ),
+    );
   },
   async deleteProvider(id: string) {
     return snapshot(await AiStore.deleteProvider(id));
@@ -70,7 +79,7 @@ export const aiClient = {
   ): Promise<AiTestResult> {
     return JSON.parse(await AiChat.testProvider(JSON.stringify(input), model));
   },
-  async listModels(input: AiProviderInput): Promise<string[]> {
+  async listModels(input: AiProviderInput): Promise<DiscoveredModel[]> {
     return JSON.parse(await AiChat.listModels(JSON.stringify(input)));
   },
   async bind(sessionId: string, target: AiTarget, session: RedisSession) {
@@ -88,13 +97,16 @@ export const aiClient = {
   async start(request: AiRequest): Promise<string> {
     return AiChat.start(JSON.stringify(request));
   },
-  async poll(runId: string): Promise<AiEvent[]> {
-    return JSON.parse(await AiChat.poll(runId));
+  listen(runId: string, onEvents: (events: AiEvent[]) => void) {
+    return AiChat.listen(runId, (json) => onEvents(JSON.parse(json)));
   },
   async cancel(runId: string) {
     await AiChat.cancel(runId);
   },
-  async authorize(runId: string, requestId: string, scope: AiScope) {
+  async targetBound(runId: string, bindingId: string) {
+    await AiChat.targetBound(runId, bindingId);
+  },
+  async authorize(runId: string, requestId: string, scope: AiScope | "agent") {
     await AiChat.authorize(runId, requestId, scope);
   },
   async approve(runId: string, requestId: string, allow: boolean) {

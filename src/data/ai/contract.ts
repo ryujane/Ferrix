@@ -15,6 +15,25 @@ export interface AiParameters {
   reasoningEffort?: string;
 }
 
+export const modelFields = [
+  "contextWindow",
+  "maxTokens",
+  "inputPrice",
+  "outputPrice",
+  "cachedPrice",
+  "cacheWritePrice",
+  "vision",
+  "tools",
+  "reasoning",
+  "imageOutput",
+  "embedding",
+  "supportedEfforts",
+] as const;
+export type ModelField = (typeof modelFields)[number];
+export type DiscoveredModel = { id: string } & Partial<
+  Pick<AiModel, ModelField>
+>;
+
 export interface AiModel extends AiParameters {
   id: string;
   name: string;
@@ -22,12 +41,29 @@ export interface AiModel extends AiParameters {
   vision: AiCapability;
   tools: AiCapability;
   reasoning: AiCapability;
+  imageOutput?: boolean;
+  embedding?: boolean;
+  supportedEfforts?: string[];
+  manualFields?: ModelField[];
   contextWindow: number;
   maxTokens: number;
   // Prices per million tokens. Omission means the price is unknown.
   inputPrice?: number;
   outputPrice?: number;
   cachedPrice?: number;
+  cacheWritePrice?: number;
+}
+
+const standardEfforts = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const anthropicEfforts = ["low", "medium", "high", "max"];
+
+export function effortLevels(anthropic: boolean, model?: AiModel) {
+  if (model?.reasoning === "no") return [];
+  const levels = anthropic ? anthropicEfforts : standardEfforts;
+  const supported = model?.supportedEfforts;
+  return supported?.length
+    ? levels.filter((level) => supported.includes(level))
+    : levels;
 }
 
 export interface AiProxy {
@@ -86,7 +122,6 @@ export interface AiPreferences {
   language: string;
   instructions: string;
   templates: AiTemplate[];
-  parameters: AiParameters;
   autoTitle: boolean;
   autoCompact: boolean;
   historyDays: number;
@@ -102,7 +137,6 @@ export const defaultAiPreferences: AiPreferences = {
   language: "auto",
   instructions: "",
   templates: [],
-  parameters: {},
   autoTitle: true,
   autoCompact: true,
   historyDays: 0,
@@ -128,10 +162,21 @@ export interface AiUsage {
 export interface AiStats {
   providerId: string;
   model: string;
-  period: "today" | "month" | "total";
+  period: "today" | "last7" | "last30" | "month" | "total";
   requests: number;
   usage?: AiUsage;
   cost?: number;
+}
+
+export interface AiUsagePoint {
+  period: AiStats["period"];
+  bucket: string;
+  daysAgo?: number;
+  requests: number;
+  messages: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheTokens: number | null;
 }
 
 // Metadata only. Live Redis handles and authority never survive a reload.
@@ -160,17 +205,33 @@ export interface AiContext {
 
 export interface AiTool {
   id: string;
+  // UTF-16 offset in the reply when this call first appeared.
+  contentOffset?: number;
   targetId: string;
   name: string;
   command: string;
   key?: string;
-  status: "pending" | "running" | "done" | "error" | "denied" | "unknown";
+  status:
+    | "pending"
+    | "running"
+    | "done"
+    | "error"
+    | "denied"
+    | "unknown"
+    | "cancelled";
   result?: string;
   before?: string;
   after?: string;
   truncated?: boolean;
   durationMs?: number;
   risk?: "read" | "write" | "unknown";
+}
+
+// UTF-16 string offsets and the number of calls already started at this point.
+export interface AiReasoningPosition {
+  contentOffset: number;
+  reasoningOffset: number;
+  toolCount: number;
 }
 
 export interface AiMessage {
@@ -185,6 +246,7 @@ export interface AiMessage {
   attachments?: AiAttachment[];
   context?: AiContext[];
   reasoning?: string;
+  reasoningPositions?: AiReasoningPosition[];
   tools?: AiTool[];
   usage?: AiUsage;
   cost?: number;
@@ -219,6 +281,7 @@ export interface AiSnapshot {
   preferences: AiPreferences;
   sessions: AiSession[];
   stats: AiStats[];
+  usageTrend: AiUsagePoint[];
 }
 
 export interface AiRequest {
@@ -230,6 +293,13 @@ export interface AiRequest {
   command?: string[];
   temporary: boolean;
   targets: AiTarget[];
+  connections?: {
+    id: string;
+    name: string;
+    generation: string;
+    cluster: boolean;
+    database: number;
+  }[];
   messages: AiMessage[];
   summary?: string;
   summaryProviders?: string[];
@@ -242,13 +312,17 @@ export interface AiTestResult {
   message: string;
 }
 
-// A poll drains ordered events for exactly one run. Prompts are single-use.
+// Each listener receives ordered events from one run. Prompts are single-use.
 export type AiEvent =
-  | { type: "delta" | "reasoning" | "plan"; text: string }
+  | { type: "delta" | "reasoning"; text: string }
   | { type: "usage"; usage: AiUsage; cost?: number }
   | { type: "tool"; tool: AiTool }
   | { type: "authorize"; requestId: string; targetId: string }
   | { type: "history"; requestId: string; providerId: string }
+  | { type: "agentMode"; requestId: string; reason: string }
+  | { type: "agentModeEnabled" }
+  | { type: "bindTarget"; bindingId: string; target: AiTarget }
+  | { type: "targetSwitched" }
   | { type: "approve"; requestId: string; tool: AiTool }
   | { type: "budget"; requestId: string; reason: string }
   | { type: "error"; code: string; message: string }

@@ -14,6 +14,8 @@ import type {
   AiTarget,
   AiTestResult,
   AiUsage,
+  AiUsagePoint,
+  DiscoveredModel,
 } from "./contract";
 import type { ConnectionHub } from "../connections/connection-state";
 import type { CredentialConfiguration } from "../credential-settings";
@@ -27,8 +29,6 @@ export interface AiStateOptions {
 
 export interface AiRun {
   purpose: AiRequest["purpose"];
-  startedAt: number;
-  plan: string;
   event?: Extract<AiEvent, { requestId: string }>;
 }
 
@@ -53,11 +53,16 @@ export interface AiState {
   providers(): AiProvider[];
   preferences(): AiPreferences;
   stats(): AiStats[];
-  saveProvider(input: AiProviderInput): Promise<boolean>;
+  usageTrend(): AiUsagePoint[];
+  cachedModels(id: string): Promise<DiscoveredModel[]>;
+  saveProvider(
+    input: AiProviderInput,
+    catalog?: DiscoveredModel[],
+  ): Promise<boolean>;
   deleteProvider(id: string): Promise<boolean>;
   savePreferences(preferences: AiPreferences): Promise<boolean>;
   testProvider(input: AiProviderInput, model: string): Promise<AiTestResult>;
-  listModels(input: AiProviderInput): Promise<string[]>;
+  listModels(input: AiProviderInput): Promise<DiscoveredModel[]>;
   exportData(): Promise<string>;
   importData(json: string): Promise<boolean>;
   resetStats(): Promise<boolean>;
@@ -107,6 +112,7 @@ export interface AiState {
   removeQueued(id: string): void;
   sendNow(id: string): void;
   authorize(requestId: string, scope: AiScope): void;
+  enableAgent(requestId: string): void;
   approve(requestId: string, allow: boolean): void;
   resume(requestId: string): void;
 }

@@ -91,6 +91,7 @@ test("AI locked vault offers unlock and still allows a credential-free model", a
   expect(app.texts()).toContain("unlocks=1 history=0 saved=2");
   await app.press("ai-model");
   await app.press("text:Offline");
+  expect(app.texts()).toContain("Offline");
   expect(app.shows("ai-unlock")).toBe(true);
   expect(app.value("ai-composer")).toBe("draft");
   expect(app.enabled("ai-send")).toBe(true);
@@ -108,6 +109,7 @@ test("AI locked history allows deleting one chat without clearing the others", a
   await app.press("ai-history-confirm-Alpha");
   expect(app.shows("ai-session-Alpha")).toBe(false);
   expect(app.shows("ai-session-Beta")).toBe(true);
+  expect(app.texts()).toContain("demo · Draft");
   expect(app.texts()).toContain("unlocks=0 history=0 saved=1");
 });
 
@@ -128,6 +130,80 @@ test("AI locked history remains searchable and clearing all requires confirmatio
   expect(app.texts()).toContain("unlocks=0 history=1 saved=0");
   expect(app.enabled("ai-clear-history")).toBe(false);
   expect(app.texts()).toContain("clears=0");
+});
+
+test("AI target picker manages multiple databases without leaving the draft", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Compare these databases");
+  await app.press("ai-targets");
+  await app.waitFor("ai-target-search");
+  expect(app.shows("ai-composer")).toBe(true);
+  await app.type("ai-target-search", "CACHE");
+  expect(app.shows("ai-target-db-local")).toBe(false);
+  await app.press("ai-target-add-cache");
+  await app.waitFor("ai-target-remove-cache-0");
+  expect(app.enabled("ai-target-add-cache")).toBe(false);
+  // Adding a DB selects the number for the next entry.
+  await app.keyboard.press("backspace");
+  expect(app.value("ai-target-db-cache")).toBe("");
+  expect(app.enabled("ai-target-add-cache")).toBe(false);
+  await app.keyboard.press("3");
+  await app.press("ai-target-add-cache");
+  await app.waitFor("ai-target-remove-cache-3");
+  expect(app.shows("ai-target-remove-cache-0")).toBe(true);
+  await app.keyboard.press("escape");
+  expect(app.shows("ai-target-search")).toBe(false);
+  expect(app.value("ai-composer")).toBe("Compare these databases");
+  await app.press("ai-options");
+  await app.press("ai-targets");
+  await app.waitFor("ai-target-db-local");
+  await app.press("ai-target-remove-cache-0");
+  await app.press("text:Done");
+  await app.press("ai-options");
+  expect(app.texts("ai-targets")).toContain("Order cache · DB3");
+  expect(app.value("ai-composer")).toBe("Compare these databases");
+});
+
+test("AI model picker folds providers independently and searches hidden models above the draft", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Keep this draft");
+  await app.press("ai-model");
+  expect(app.shows("ai-composer")).toBe(true);
+  expect(app.accessibility("ai-model-option-p-demo")?.selected).toBe(true);
+  expect(app.accessibility("ai-model-option-local-demo")?.selected).toBe(false);
+  await app.press("ai-model-provider-local");
+  expect(app.shows("ai-model-option-local-demo")).toBe(false);
+  expect(app.shows("ai-model-option-p-demo")).toBe(true);
+  await app.type("ai-model-search", "LOCAL");
+  expect(app.shows("ai-model-option-p-demo")).toBe(false);
+  expect(app.shows("ai-model-option-local-demo")).toBe(true);
+  await app.clear("ai-model-search");
+  expect(app.shows("ai-model-option-local-demo")).toBe(false);
+  await app.press("ai-model-provider-local");
+  await app.press("ai-model-option-local-demo");
+  expect(app.shows("ai-model-search")).toBe(false);
+  expect(app.texts()).toContain("Offline");
+  expect(app.value("ai-composer")).toBe("Keep this draft");
+  await app.keyboard.press("mod+shift+m");
+  expect(app.accessibility("ai-model-option-local-demo")?.selected).toBe(true);
+  await app.type("ai-model-search", "nothing matches");
+  expect(app.texts()).toContain("No matches");
+  await app.keyboard.press("escape");
+  expect(app.shows("ai-model-search")).toBe(false);
+  expect(app.value("ai-composer")).toBe("Keep this draft");
+});
+
+test("AI model picker opens from a slash command and closes on model management", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "/model");
+  await app.submit("ai-composer");
+  await app.press("ai-manage-models");
+  expect(app.shows("ai-model-search")).toBe(false);
+  expect(app.value("ai-composer")).toBe("");
+  expect(app.texts()).toContain("calls=0/0/0/ask");
 });
 
 test("AI focus shortcut returns from history without clearing the draft", async () => {
@@ -161,7 +237,53 @@ test("AI focus shortcut stays in the panel and follows the shortcut setting", as
   expect(app.texts()).toContain("calls=0/0/0/ask");
 });
 
-test("AI clear requires confirmation from both the menu and slash command", async () => {
+test("AI slash commands summarize, show help and export without leaving chat", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Check TTL");
+  await app.submit("ai-composer");
+  await app.type("ai-composer", "/comp");
+  await app.keyboard.press("tab");
+  expect(app.value("ai-composer")).toBe("/compact");
+  expect(app.texts()).toContain("summaries=0 export=none");
+  await app.submit("ai-composer");
+  expect(app.texts()).toContain("summaries=1 export=none");
+  await app.type("ai-composer", "/help");
+  await app.submit("ai-composer");
+  expect(app.shows("ai-command-help")).toBe(true);
+  expect(app.shows("ai-composer")).toBe(true);
+  await app.keyboard.press("escape");
+  expect(app.shows("ai-command-help")).toBe(false);
+  for (const [label, format] of [["Markdown", "md"], ["JSON", "json"]]) {
+    await app.type("ai-composer", "/export");
+    await app.submit("ai-composer");
+    expect(app.shows("ai-composer")).toBe(true);
+    await app.press(`text:${label}`);
+    await app.waitFor(`text:summaries=1 export=${format}/true`);
+    expect(app.shows("ai-command-export")).toBe(false);
+  }
+  expect(app.texts("ai-user-message")).toEqual(["Check TTL"]);
+  expect(app.texts()).toContain("calls=1/0/0/ask");
+});
+
+test("AI settings command opens a dialog over the current chat", async () => {
+  const app = await open("./ai-panel.fixture.tsx", {
+    width: 960, height: 860, platform: "macos",
+  });
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Check TTL");
+  await app.submit("ai-composer");
+  await app.type("ai-composer", "/settings");
+  await app.submit("ai-composer");
+  await app.waitFor("ai-provider-search");
+  await app.press("ai-chat-settings-close");
+  await app.waitFor("ai-composer");
+  expect(app.shows("ai-settings")).toBe(false);
+  expect(app.texts("ai-user-message")).toEqual(["Check TTL"]);
+  expect(app.texts()).toContain("calls=1/0/0/ask");
+});
+
+test("AI clear runs in place on slash submission and keeps menu confirmation", async () => {
   const app = await panel();
   await app.press("ai-settings-link");
   await app.type("ai-composer", "draft");
@@ -172,15 +294,78 @@ test("AI clear requires confirmation from both the menu and slash command", asyn
   expect(app.shows("ai-clear-confirm")).toBe(true);
   await app.press("text:Back to chat");
   expect(app.value("ai-composer")).toBe("draft");
-  await app.clear("ai-composer");
-  await app.type("ai-composer", "/clear");
   await app.submit("ai-composer");
-  expect(app.shows("ai-clear-confirm")).toBe(true);
+  expect(app.shows("ai-user-message")).toBe(true);
+  await app.type("ai-composer", "/cl");
+  await app.keyboard.press("tab");
+  expect(app.value("ai-composer")).toBe("/clear");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("enter");
+  expect(app.value("ai-composer")).toBe("/clear");
   expect(app.texts()).toContain("clears=0");
-  await app.press("ai-clear-confirm");
+  await app.keyboard.press("enter");
+  expect(app.shows("ai-clear-confirm")).toBe(false);
+  expect(app.shows("ai-user-message")).toBe(false);
   expect(app.texts()).toContain("clears=1");
   expect(app.value("ai-composer")).toBe("");
-  expect(app.texts()).toContain("calls=0/0/0/ask");
+  expect(app.texts()).toContain("calls=1/0/0/ask");
+});
+
+test("AI composer edits a previous message and restores the draft on cancel", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "TTL?");
+  await app.submit("ai-composer");
+  await app.type("ai-composer", "keep this draft");
+  await app.hover("ai-user-message");
+  await app.press("ai-message-edit");
+  expect(app.value("ai-composer")).toBe("TTL?");
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("backspace");
+  expect(app.enabled("ai-send")).toBe(false);
+  expect(app.texts("ai-user-message")).toEqual(["TTL?"]);
+  await app.press("ai-edit-cancel");
+  expect(app.value("ai-composer")).toBe("keep this draft");
+  await app.hover("ai-user-message");
+  await app.press("ai-message-edit");
+  await app.keyboard.press("escape");
+  expect(app.value("ai-composer")).toBe("keep this draft");
+  await app.hover("ai-user-message");
+  await app.press("ai-message-edit");
+  await app.clear("ai-composer");
+  await app.type("ai-composer", "PTTL?");
+  await app.keyboard.press("enter");
+  expect(app.texts("ai-user-message")).toEqual(["PTTL?"]);
+  expect(app.texts()).toContain("calls=1/1/0/ask");
+  expect(app.shows("ai-edit-cancel")).toBe(false);
+  expect(app.value("ai-composer")).toBe("");
+});
+
+test("AI composer drops edit mode on a new chat", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "TTL?");
+  await app.submit("ai-composer");
+  await app.hover("ai-user-message");
+  await app.press("ai-message-edit");
+  await app.press("ai-new");
+  expect(app.shows("ai-edit-cancel")).toBe(false);
+  expect(app.value("ai-composer")).toBe("");
+});
+
+test("AI composer switches modes without losing or sending the draft", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.type("ai-composer", "Show key types");
+  await app.press("ai-mode");
+  await app.press("text:Agent");
+  expect(app.value("ai-composer")).toBe("Show key types");
+  expect(app.texts()).toContain("calls=0/0/0/agent");
+  await app.press("ai-send");
+  expect(app.texts()).toContain("calls=1/0/0/agent");
+  await app.press("ai-mode");
+  await app.press("text:Ask");
+  expect(app.texts()).toContain("calls=1/0/0/ask");
 });
 
 test("AI composer keeps references, commands and templates local until send", async () => {
@@ -229,6 +414,18 @@ test("AI triggers do not treat paths, emails or mid-word cursors as commands", (
     start: 2,
     query: "key",
   });
+});
+
+test("AI model options limit the chat reasoning menu to supported levels", async () => {
+  const app = await panel();
+  await app.press("ai-settings-link");
+  await app.press("ai-options");
+  await app.press("Parameters and instructions");
+  await app.press("ai-session-effort");
+  expect(app.texts()).toContain("low");
+  expect(app.texts()).toContain("high");
+  expect(app.texts()).not.toContain("medium");
+  expect(app.texts()).not.toContain("xhigh");
 });
 
 test("AI DB and sampling overrides reject malformed or out-of-range values", () => {

@@ -4,7 +4,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 pub(super) static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
@@ -19,17 +19,40 @@ pub(super) struct Registry {
 struct Binding {
     target: AiTarget,
     session: AgentSession,
-    providers: HashSet<String>,
+    access: Arc<Mutex<Access>>,
     stop: CancellationToken,
+}
+
+#[derive(Default)]
+struct Access {
+    providers: HashSet<String>,
+    // At most one run per conversation can be using this binding.
+    active: Option<CancellationToken>,
+}
+
+impl Access {
+    fn revoke(&mut self) {
+        if let Some(token) = self.active.take() {
+            token.cancel();
+        }
+        self.providers.clear();
+    }
 }
 
 impl Drop for Binding {
     fn drop(&mut self) {
         self.stop.cancel();
+        self.access.lock().unwrap().revoke();
     }
 }
 
-pub(super) type Targets = HashMap<String, AgentSession>;
+pub(super) struct Target {
+    pub session: AgentSession,
+    access: Arc<Mutex<Access>>,
+    authorized: bool,
+}
+
+pub(super) type Targets = HashMap<String, Target>;
 
 impl Registry {
     pub fn bind(
@@ -41,13 +64,12 @@ impl Registry {
         let key = (session, target.id.clone());
         let stop = CancellationToken::new();
         let worker = runtime()?;
-        self.revoke(&key);
         self.bindings.insert(
             key.clone(),
             Binding {
                 target,
                 session: handle.clone(),
-                providers: HashSet::new(),
+                access: Arc::default(),
                 stop: stop.clone(),
             },
         );
@@ -67,16 +89,13 @@ impl Registry {
     }
 
     pub fn revoke(&mut self, key: &(String, String)) {
-        if let Some(binding) = self.bindings.get_mut(key) {
-            binding.providers.clear();
-            self.stop_session(&key.0);
+        if let Some(binding) = self.bindings.get(key) {
+            binding.access.lock().unwrap().revoke();
         }
     }
 
     pub fn unbind(&mut self, key: &(String, String)) {
-        if self.bindings.remove(key).is_some() {
-            self.stop_session(&key.0);
-        }
+        self.bindings.remove(key);
     }
 
     fn stop_session(&self, session: &str) {
@@ -102,12 +121,44 @@ impl Registry {
             }
         }
         if let Some(id) = provider {
-            for binding in self.bindings.values_mut() {
-                binding.providers.remove(id);
+            for binding in self.bindings.values() {
+                binding.access.lock().unwrap().providers.remove(id);
             }
         } else {
             self.bindings.clear();
         }
+    }
+
+    fn bound(&self, session: &str, target: &AiTarget) -> Result<Target, JsError> {
+        let key = (session.to_owned(), target.id.clone());
+        let binding = self.bindings.get(&key).ok_or_else(unbound)?;
+        if binding.target != *target || binding.session.is_closed() {
+            return Err(unbound());
+        }
+        Ok(Target {
+            session: binding.session.clone(),
+            access: binding.access.clone(),
+            authorized: false,
+        })
+    }
+
+    pub fn switch_target(
+        &self,
+        run: &Run,
+        targets: &mut Targets,
+        target: &AiTarget,
+    ) -> Result<(), JsError> {
+        run.check()?;
+        let next = self.bound(&run.session, target)?;
+        next.access.lock().unwrap().active = Some(run.cancel.clone());
+        // The UI releases the old bindings after TargetSwitched. They must
+        // no longer cancel this run, and no prior grant follows the switch.
+        for old in targets.values() {
+            old.access.lock().unwrap().active = None;
+        }
+        targets.clear();
+        targets.insert(target.id.clone(), next);
+        Ok(())
     }
 
     pub fn register(&mut self, request: &AiRequest) -> Result<(Arc<Run>, Targets), JsError> {
@@ -121,22 +172,17 @@ impl Registry {
         }
         let mut targets = Targets::new();
         for target in &request.targets {
-            let key = (request.session_id.clone(), target.id.clone());
-            let binding = self.bindings.get(&key).ok_or_else(unbound)?;
-            let bound = &binding.target;
-            if bound.connection_id != target.connection_id
-                || bound.database != target.database
-                || bound.generation != target.generation
-                || bound.name != target.name
-                || binding.session.is_closed()
-                || targets
-                    .insert(target.id.clone(), binding.session.clone())
-                    .is_some()
-            {
+            let handle = self.bound(&request.session_id, target)?;
+            if targets.insert(target.id.clone(), handle).is_some() {
                 return Err(unbound());
             }
         }
         let run = Arc::new(Run::new(&request.session_id, &request.provider_id));
+        for target in targets.values_mut() {
+            let mut access = target.access.lock().unwrap();
+            access.active = Some(run.cancel.clone());
+            target.authorized = access.providers.contains(&run.provider);
+        }
         self.runs.insert(run.id.clone(), run.clone());
         Ok((run, targets))
     }
@@ -145,27 +191,18 @@ impl Registry {
         self.runs.get(id).ok_or_else(stale)
     }
 
-    pub fn poll(&mut self, id: &str) -> Result<String, JsError> {
-        let (events, finished) = self.get(id)?.drain();
-        if finished {
-            self.runs.remove(id);
+    pub fn subscribe(&self, id: &str) -> Result<Arc<Run>, JsError> {
+        let run = self.get(id)?;
+        let mut mailbox = run.mailbox.lock().unwrap();
+        if mailbox.subscribed {
+            return Err(stale());
         }
-        encode(&events)
+        mailbox.subscribed = true;
+        Ok(run.clone())
     }
 
-    fn grant(&mut self, run: &Run, target: &str, remember: bool) -> Result<bool, JsError> {
-        // Invalidation and granting take the same lock. A response queued
-        // before revocation cannot put a grant back on a replacement handle.
-        run.check()?;
-        let key = (run.session.clone(), target.to_owned());
-        let binding = self.bindings.get_mut(&key).ok_or_else(unbound)?;
-        if binding.session.is_closed() {
-            return Err(unbound());
-        }
-        if remember {
-            binding.providers.insert(run.provider.clone());
-        }
-        Ok(binding.providers.contains(&run.provider))
+    pub fn retire(&mut self, id: &str) {
+        self.runs.remove(id);
     }
 }
 
@@ -212,6 +249,8 @@ fn stale() -> JsError {
 #[derive(PartialEq, Eq)]
 pub(super) enum Answer {
     Once,
+    EnableAgent,
+    Bound,
     Session,
     Deny,
     Approve(bool),
@@ -221,6 +260,8 @@ pub(super) enum Answer {
 #[derive(Clone, Copy)]
 pub(super) enum Prompt {
     Read,
+    AgentMode,
+    Binding,
     History,
     Write,
     Budget,
@@ -232,6 +273,8 @@ impl Prompt {
             (self, answer),
             (Self::Read, Answer::Once | Answer::Session | Answer::Deny)
                 | (Self::History, Answer::Once | Answer::Deny)
+                | (Self::AgentMode, Answer::EnableAgent | Answer::Deny)
+                | (Self::Binding, Answer::Bound)
                 | (Self::Write, Answer::Approve(_))
                 | (Self::Budget, Answer::Resume)
         )
@@ -246,6 +289,7 @@ struct Pending {
 
 #[derive(Default)]
 struct Mailbox {
+    subscribed: bool,
     events: Vec<AiEvent>,
     pending: Option<Pending>,
     writing: Option<AiTool>,
@@ -258,6 +302,7 @@ pub(super) struct Run {
     pub provider: String,
     pub cancel: CancellationToken,
     mailbox: Mutex<Mailbox>,
+    ready: Notify,
 }
 
 impl Run {
@@ -268,6 +313,7 @@ impl Run {
             provider: provider.into(),
             cancel: CancellationToken::new(),
             mailbox: Mutex::default(),
+            ready: Notify::new(),
         }
     }
 
@@ -291,9 +337,19 @@ impl Run {
             .is_some_and(|t| t.elapsed() > Duration::from_secs(300))
     }
 
-    fn drain(&self) -> (Vec<AiEvent>, bool) {
-        let mut mailbox = self.mailbox.lock().unwrap();
-        (std::mem::take(&mut mailbox.events), mailbox.end.is_some())
+    pub async fn next_events(&self) -> (Vec<AiEvent>, bool) {
+        loop {
+            // Subscribe before checking the queue so a concurrent emit cannot
+            // fall between the empty check and the first poll of the future.
+            let ready = self.ready.notified();
+            {
+                let mut mailbox = self.mailbox.lock().unwrap();
+                if !mailbox.events.is_empty() || mailbox.end.is_some() {
+                    return (std::mem::take(&mut mailbox.events), mailbox.end.is_some());
+                }
+            }
+            ready.await;
+        }
     }
 
     pub fn emit(&self, event: AiEvent) {
@@ -308,6 +364,7 @@ impl Run {
             }
             _ => mailbox.events.push(event),
         }
+        self.ready.notify_waiters();
     }
 
     pub fn writing(&self, tool: Option<AiTool>) {
@@ -336,6 +393,7 @@ impl Run {
         };
         mailbox.events.push(terminal);
         mailbox.end = Some(Instant::now());
+        self.ready.notify_waiters();
     }
 
     pub fn answer(&self, id: &str, answer: Answer) -> Result<(), JsError> {
@@ -372,6 +430,7 @@ impl Run {
             let id = nonce();
             mailbox.events.push(make(id.clone()));
             mailbox.pending = Some(Pending { id, prompt, tx });
+            self.ready.notify_waiters();
         }
         let answer = tokio::time::timeout(Duration::from_secs(180), rx)
             .await
@@ -380,26 +439,43 @@ impl Run {
         self.check()?;
         Ok(answer)
     }
+}
 
-    pub async fn authorize(&self, target: &str, once: &mut HashSet<String>) -> Result<(), JsError> {
-        if once.contains(target) || REGISTRY.lock().unwrap().grant(self, target, false)? {
-            return self.check();
+impl Target {
+    pub fn authorized(&self) -> bool {
+        self.authorized
+    }
+
+    pub fn clear_grants(&mut self) {
+        self.access.lock().unwrap().providers.clear();
+        self.authorized = false;
+    }
+
+    pub async fn authorize(&mut self, run: &Run, id: &str) -> Result<bool, JsError> {
+        run.check()?;
+        if self.session.is_closed() {
+            return Err(unbound());
         }
-        let choice = self
+        if self.authorized {
+            return Ok(true);
+        }
+        let choice = run
             .prompt(Prompt::Read, |request_id| AiEvent::Authorize {
                 request_id,
-                target_id: target.into(),
+                target_id: id.into(),
             })
             .await?;
         match choice {
             Answer::Session => {
-                REGISTRY.lock().unwrap().grant(self, target, true)?;
+                // Check cancellation under the same lock as revocation.
+                let mut access = self.access.lock().unwrap();
+                run.check()?;
+                access.providers.insert(run.provider.clone());
             }
-            Answer::Once => {
-                once.insert(target.into());
-            }
-            _ => return Err(error("AI_ACCESS_DENIED", "Redis access denied")),
+            Answer::Once => {}
+            _ => return Ok(false),
         }
-        Ok(())
+        self.authorized = true;
+        Ok(true)
     }
 }

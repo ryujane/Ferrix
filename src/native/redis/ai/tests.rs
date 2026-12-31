@@ -31,25 +31,72 @@ async fn parent(options: StandaloneOptions) -> RedisSession {
     }
 }
 
+fn redis_call(mode: &str, name: &str, input: &Value) -> tools::Invocation {
+    let tools::Operation::Redis(call) = tools::resolve(mode, name, input).unwrap() else {
+        panic!("expected a Redis operation")
+    };
+    call
+}
+
 #[test]
-fn strict_single_tool_and_string_argv() {
-    let name = "redis_command";
-    assert_eq!(tools()[0]["name"], name);
+fn registry_rejects_scope_mismatches_and_malformed_arguments_before_dispatch() {
     let valid = json!({"targetId":"a","argv":["SET","key a","v 'x'"]});
+    let write = redis_call("agent", "redis_write", &valid);
+    assert_eq!(write.argv, ["SET", "key a", "v 'x'"]);
+    assert_eq!(write.risk, Decision::Write);
+    let unknown = json!({"targetId":"a","argv":["TEST.UNKNOWN","key"]});
     assert_eq!(
-        parse(name, &valid).unwrap(),
-        ("a".into(), args(&["SET", "key a", "v 'x'"]))
+        redis_call("agent", "redis_write", &unknown).risk,
+        Decision::Unknown
     );
-    assert!(parse("shell", &valid).is_err());
+    for mode in ["ask", "agent"] {
+        for name in ["redis_read", "redis_command", "shell"] {
+            assert!(tools::resolve(mode, name, &valid).is_err());
+            assert!(tools::resolve(mode, name, &unknown).is_err());
+        }
+        for (name, input) in [
+            ("list_sessions", json!({"targetId":"a"})),
+            (
+                "switch_connection",
+                json!({"connection":"connection-1","database":-1}),
+            ),
+            (
+                "switch_connection",
+                json!({"connection":"connection-1","database":2147483648u64}),
+            ),
+            (
+                "switch_connection",
+                json!({"connection":"connection-1","database":0,"approve":true}),
+            ),
+            (
+                "request_agent_mode",
+                json!({"approve":true,"argv":["SET","k","v"]}),
+            ),
+            ("redis_write", json!({"targetId":"a","argv":["GET","k"]})),
+            ("redis_write", json!({"targetId":"a","argv":["FLUSHDB"]})),
+            (
+                "redis_server_info",
+                json!({"targetId":"a","section":"memory\nSET k v"}),
+            ),
+            ("redis_inspect_key", json!({"targetId":"a"})),
+            ("redis_memory_analysis", json!({"targetId":"a","key":null})),
+            ("redis_slowlog", json!({"targetId":"a","count":0})),
+            ("redis_scan_keys", json!({"targetId":"a","cursor":"-1"})),
+            ("redis_big_keys", json!({"targetId":"a","limit":51})),
+        ] {
+            assert!(tools::resolve(mode, name, &input).is_err(), "{mode} {name}");
+        }
+    }
+    assert!(tools::resolve("ask", "redis_write", &valid).is_err());
     for input in [
         json!({"targetId":"a","argv":["GET","k"],"approve":true}),
         json!({"targetId":"a","argv":["GET",0]}),
         json!({"targetId":"a","argv":[["GET","k"],["DEL","k"]]}),
         json!({"targetId":"a","argv":[]}),
         json!({"targetId":" ","argv":["PING"]}),
-        json!({"targetId":"a","argv":["SET","k","x".repeat(32768)]}),
+        json!({"targetId":"a","argv":["GET","x".repeat(32768)]}),
     ] {
-        assert!(parse(name, &input).is_err())
+        assert!(tools::resolve("agent", "redis_read", &input).is_err())
     }
 }
 
@@ -155,15 +202,16 @@ async fn request(reader: &mut BufReader<tokio::net::TcpStream>) -> Option<Vec<St
     Some(args)
 }
 
-#[derive(Clone, Copy)]
-enum Fault {
+#[derive(Clone)]
+pub(crate) enum Fault {
+    HoldPing(Arc<tokio::sync::Notify>),
     LoseExec,
     DenyMulti,
     Json,
     JsonWrite,
 }
 
-async fn fixture(
+pub(crate) async fn fixture(
     fault: Fault,
 ) -> (
     RedisSession,
@@ -178,6 +226,7 @@ async fn fixture(
         loop {
             let (socket, _) = listener.accept().await.unwrap();
             let events = log.clone();
+            let fault = fault.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(socket);
                 let mut committed = false;
@@ -192,6 +241,12 @@ async fn fixture(
                     }
                     let response = match args[0].as_str() {
                         "CLIENT" | "SELECT" | "WATCH" => "+OK\r\n",
+                        "PING" if args.get(1).is_some_and(|s| s == "hold") => {
+                            if let Fault::HoldPing(gate) = &fault {
+                                gate.notified().await;
+                            }
+                            "+hold\r\n"
+                        }
                         "PING" => "+PONG\r\n",
                         "TYPE" if matches!(fault, Fault::JsonWrite) => "+ReJSON-RL\r\n",
                         "PTTL" if matches!(fault, Fault::JsonWrite) => ":5000\r\n",
@@ -200,6 +255,7 @@ async fn fixture(
                         "TYPE" => "+none\r\n",
                         "PTTL" => ":-2\r\n",
                         "JSON.GET" => "$5\r\n[123]\r\n",
+                        "HGET" if args[1] == "doc" => "-WRONGTYPE private server detail\r\n",
                         "JSON.MGET" => "*2\r\n$5\r\n[123]\r\n$-1\r\n",
                         "STRLEN" => ":4\r\n",
                         "SUBSTR" | "GETRANGE" if args[1] == "profile" => "$2\r\nxx\r\n",
@@ -475,8 +531,14 @@ async fn real_redis_isolated_db_conflict_ttl_and_samples() {
     );
     let session = parent(options).await;
     let agent = AgentSession::bind(&session, 3, "1").unwrap();
-    let set = args(&["SET", "sample", "a", "EX", "60"]);
-    let prepared = agent.prepare(&set).await.unwrap();
+    let set = redis_call(
+        "agent",
+        "redis_write",
+        &json!({
+            "targetId":"target-1", "argv":["SET", "sample", "a", "EX", "60"]
+        }),
+    );
+    let prepared = agent.prepare(&set.argv).await.unwrap();
     assert_eq!(prepared.diff()["after"]["ttl"]["mode"], "EX");
     let written = prepared.execute().await.unwrap();
     assert_eq!(written["after"][0]["data"], "a");
@@ -629,7 +691,41 @@ async fn real_redis_isolated_db_conflict_ttl_and_samples() {
         .unwrap();
     assert!(scan["data"].as_array().unwrap().len() <= 3);
     assert_eq!(scan["truncated"], true);
-    let analysis = agent.read(&args(&["FERRIX.ANALYZE"]), 100).await.unwrap();
+    let read = async |name: &str, mut input: Value| {
+        input["targetId"] = json!("target-1");
+        let call = redis_call("ask", name, &input);
+        agent.read(&call.argv, 100).await.unwrap()
+    };
+    let info = read("redis_server_info", json!({"section":"server"})).await;
+    assert!(info["data"].as_str().unwrap().contains("redis_version:"));
+    let keys = read(
+        "redis_scan_keys",
+        json!({"pattern":"sam*","cursor":"0","count":100}),
+    )
+    .await;
+    assert_eq!(keys["data"], json!(["sample"]));
+    let key = read("redis_inspect_key", json!({"key":"sample"})).await;
+    assert_eq!(key["type"], "string");
+    assert_eq!(key["pttlMs"], -1);
+    let memory = read("redis_memory_analysis", json!({})).await;
+    assert!(memory["data"].as_str().unwrap().contains("used_memory:"));
+    let usage = read("redis_memory_analysis", json!({"key":"sample"})).await;
+    assert_eq!(usage["data"], key["memoryBytes"]);
+    let slow = read("redis_slowlog", json!({"count":2})).await;
+    assert_eq!(slow["scope"]["argumentsOmitted"], true);
+    assert!(slow["data"].as_array().unwrap().len() <= 2);
+    let value = read("redis_read", json!({"argv":["GET","sample"]})).await;
+    assert_eq!(value["data"], "a");
+    let analysis = read("redis_big_keys", json!({"limit":2})).await;
     assert_eq!(analysis["scope"]["typeCounts"]["stream"], 1);
+    assert_eq!(analysis["scope"]["sampleOnly"], true);
+    assert_eq!(analysis["truncated"], true);
+    assert_eq!(analysis["data"].as_array().unwrap().len(), 2);
+    assert!(
+        analysis["data"][0]["memoryBytes"].as_u64().unwrap()
+            >= analysis["data"][1]["memoryBytes"].as_u64().unwrap()
+    );
+    let filtered = read("redis_big_keys", json!({"pattern":"l*","limit":1})).await;
+    assert_eq!(filtered["data"][0]["key"], "long");
     assert_eq!(session.get_info().generation, "1");
 }

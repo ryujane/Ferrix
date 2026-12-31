@@ -1,23 +1,35 @@
 import {
   cleanup,
-  effect,
+  computed,
+  linkedSignal,
   Scroll,
   signal,
   Text,
-  untracked,
   View,
-  windowSize,
 } from "nsh";
-import { Button } from "nsh/base";
+import { Input } from "nsh/base";
 import { Action } from "../../components/action";
-import { Choice, Field, Hint, Segments } from "../../components/form-controls";
-import type { AiProvider, AiProxy, AiSecret } from "../../data/ai/contract";
+import {
+  compactInputClass,
+  ErrorText,
+  Field,
+  Hint,
+  Segments,
+} from "../../components/form-controls";
+import { IconButton } from "../../components/icon-button";
+import { Modal } from "../../components/modal";
+import { t } from "../../i18n";
+import type {
+  AiModel,
+  AiProvider,
+  AiSecret,
+  DiscoveredModel,
+} from "../../data/ai/contract";
 import {
   confirmAction,
   type Editor,
-  Heading,
+  errorCodeSuffix,
   items,
-  Numeric,
   Option,
   Password,
   Toggle,
@@ -26,457 +38,581 @@ import {
 import {
   duplicateProvider,
   editProvider,
+  fillModel,
   needsCredentials,
   newProvider,
-  type Preset,
-  presets,
   type ProviderDraft,
   providerInput,
   providerIssue,
   sameTarget,
-  validHeader,
 } from "./ai-draft";
-import { Models } from "./ai-models";
+import { ModelDialog } from "./ai-models";
+import { ProviderMark } from "../../components/provider-mark";
+import type { Preset } from "../../data/ai/provider-presets";
+import { ProviderBrowser } from "./provider-browser";
+import { ProviderModels, type SpeedResult } from "./provider-models";
 
-const presetTitle = (key: string) => (/^[a-z]/.test(key) ? tr(key) : key);
-const presetItems = () =>
-  Object.keys(presets).map((value) => ({ value, title: presetTitle(value) }));
+const emptyCatalog: ReadonlyMap<string, DiscoveredModel> = new Map();
 
-export function Providers(props: { editor: Editor }) {
+function indexModels(models: DiscoveredModel[]) {
+  return new Map(models.map((info) => [info.id, info]));
+}
+
+const protocols = [
+  { value: "openai", title: "OpenAI · Chat Completions" },
+  { value: "responses", title: "OpenAI · Responses" },
+  { value: "anthropic", title: "Anthropic · Messages" },
+];
+
+export function Providers(props: { editor: Editor; onUnlock: () => void }) {
+  const e = props.editor;
+  const custom = signal(false);
+  const query = signal("");
+  function closeCustom() {
+    e.leave(() => custom.set(false));
+  }
+  // Keep the same form mounted when a preset first acquires a saved ID.
+  const selected = signal<{ id: string; key: string }>();
+  function select(id: string) {
+    selected.set({ id, key: id });
+  }
+  return (
+    <View class="flex-1 min-h-0">
+      <ProviderBrowser
+        editor={e}
+        query={query}
+        selected={selected()}
+        select={select}
+        openCustom={() => e.leave(() => custom.set(true))}
+        renderProvider={(entry) => (
+          <If when={!custom()}>
+            <ProviderForm
+              editor={e}
+              saved={entry().saved}
+              preset={entry().preset}
+              name={entry().name}
+              pin={(id) => selected.set({ id, key: entry().id })}
+              select={select}
+              close={() => selected.set(undefined)}
+            />
+          </If>
+        )}
+      />
+      <If when={custom()}>
+        <Modal
+          id="ai-provider-dialog"
+          title={tr("new")}
+          width={660}
+          height={620}
+          headerHeight={60}
+          onClose={closeCustom}
+        >
+          <ProviderForm
+            editor={e}
+            custom
+            onUnlock={() => {
+              custom.set(false);
+              props.onUnlock();
+            }}
+            pin={(id) => {
+              query.set("");
+              select(id);
+            }}
+            select={select}
+            close={closeCustom}
+          />
+        </Modal>
+      </If>
+    </View>
+  );
+}
+
+function ProviderForm(props: {
+  editor: Editor;
+  saved?: AiProvider;
+  pin: (id: string) => void;
+  select: (id: string) => void;
+  custom?: boolean;
+  preset?: Preset;
+  name?: string;
+  onUnlock?: () => void;
+  close: () => void;
+}) {
   const e = props.editor,
     ai = e.ai;
-  const preset = signal<Preset>("OpenAI");
-  const first = ai.providers()[0];
-  const draft = signal<ProviderDraft>({
-    saved: first,
-    provider: first ?? newProvider("OpenAI", "OpenAI"),
-    secret: {},
+  const { saved, custom, preset } = props;
+  const provider = saved ?? newProvider(preset ?? "custom", props.name ?? "");
+  if (preset) provider.enabled = false;
+  // A vault transition invalidates pending credentials and discovery results,
+  // but leaves the endpoint and model edits intact.
+  const locked = computed(() => ai.vaultLocked());
+  const secret = linkedSignal<AiSecret>(() => {
+    locked();
+    return {};
   });
-  const p = () => draft().provider,
-    secret = () => draft().secret;
-  const tab = signal("endpoint"),
-    model = signal(p().models[0]?.id ?? "");
-  const discovered = signal<string[]>([]),
-    header = signal("");
-  const changed = () => !!draft().saved && !sameTarget(draft().saved!, p());
+  const fetched = linkedSignal<DiscoveredModel[] | undefined>(() => {
+    locked();
+    return undefined;
+  });
+  const fields = signal({ saved, provider });
+  const p = () => fields().provider;
+  const draft = (): ProviderDraft => ({ ...fields(), secret: secret() });
+  function setDraft(next: ProviderDraft) {
+    fields.set({ saved: next.saved, provider: next.provider });
+    if (next.secret !== secret()) secret.set(next.secret);
+  }
+  const speeds = signal(new Map<string, SpeedResult>(), { equals: false });
+  const speedTip = signal<string>();
+  let hideTip: number | undefined;
+  function showSpeedTip(id?: string, automatic = false) {
+    clearTimeout(hideTip);
+    speedTip.set(id);
+    if (automatic) hideTip = setTimeout(() => speedTip.set(undefined), 3000);
+  }
+  cleanup(() => clearTimeout(hideTip));
+  function clearProbeResults() {
+    fetched.set(undefined);
+    showSpeedTip();
+    if (speeds().size) speeds.set(new Map());
+  }
+  const editing = signal<{ initial?: AiModel }>();
+  const changed = () => !!fields().saved && !sameTarget(fields().saved!, p());
   const blocked = (request: boolean) =>
     ai.vaultLocked() && needsCredentials(draft(), request);
-  // Keep non-secret edits and provider selection across a lock. A pending
-  // confirmation must never resume with credentials entered before the lock.
-  effect(() => {
-    if (ai.vaultLocked()) {
-      draft.set({ ...untracked(draft), secret: {} });
-      discovered.set([]);
-    }
+  const savedTarget = computed(
+    () => !!fields().saved && !changed() && secret().apiKey === undefined,
+  );
+  const cached = computed(async () => {
+    if (!savedTarget() || (locked() && blocked(true))) return emptyCatalog;
+    return indexModels(await ai.cachedModels(provider.id));
   });
-  cleanup(() => draft.set({ ...draft(), secret: {} }));
-
-  function load(provider: AiProvider, saved?: AiProvider) {
-    draft.set({ provider, saved, secret: {} });
-    tab.set("endpoint");
-    model.set(provider.models[0]?.id ?? "");
-    discovered.set([]);
-    header.set("");
-    e.dirty.set(!saved);
+  const discovered = computed(() => {
+    const models = fetched();
+    if (models) return indexModels(models);
+    return savedTarget() && !blocked(true)
+      ? (cached() ?? emptyCatalog)
+      : emptyCatalog;
+  });
+  // Discovery for a draft is published only with that exact configuration.
+  const pendingCatalog = () => (savedTarget() ? undefined : fetched());
+  let timer: number | undefined;
+  let pinned = false;
+  // A failed or declined change stays editable, but don't retry it on blur or exit.
+  let paused = false;
+  function unschedule() {
+    clearTimeout(timer);
+    timer = undefined;
   }
-  function patch(change: Partial<AiProvider>) {
-    if (!e.edit()) return;
-    const next = editProvider(draft(), change);
-    if (!sameTarget(next.provider, p())) discovered.set([]);
-    draft.set(next);
-  }
-  function proxy(change: Partial<AiProxy>) {
-    patch({ proxy: { ...p().proxy, ...change } });
-  }
-  function credentials(change: AiSecret) {
-    if (ai.vaultLocked() || !e.edit()) return;
-    discovered.set([]);
-    draft.set({ ...draft(), secret: { ...secret(), ...change } });
-  }
-  function changeHeader(key: string, value?: string) {
-    const headers = { ...secret().headers };
-    if (value == null) delete headers[key];
-    else headers[key] = value;
-    credentials({ headers });
-  }
-  function addHeader() {
-    const key = header().trim();
-    if (!validHeader(key, p().headers)) {
-      e.error.set(tr("invalidHeader"));
-      return;
+  async function save() {
+    unschedule();
+    if (!e.dirty()) return true;
+    paused = true;
+    const issue = providerIssue(draft());
+    if (issue || blocked(false)) {
+      e.error.set(tr(issue || "locked"));
+      return false;
     }
-    patch({ headers: [...p().headers, key] });
-    header.set("");
+    if (changed()) {
+      const current = p();
+      const target = [
+        current.protocol,
+        current.baseUrl,
+        current.auth,
+        current.proxy.kind,
+        current.proxy.host,
+        current.proxy.port || "",
+      ].join(" ");
+      if (
+        !(await confirmAction("target", tr("targetHint") + "\n\n" + target)) ||
+        !e.active() ||
+        blocked(false)
+      )
+        return false;
+    }
+    if (!pinned && !custom) props.pin(provider.id);
+    const ok = await ai.saveProvider(providerInput(draft()), pendingCatalog());
+    if (!e.saved(ok) || !e.active()) return false;
+    if (!pinned && custom) props.pin(provider.id);
+    pinned = true;
+    // Read back the native presence flags, never retain the submitted key.
+    const stored = ai.providers().find((item) => item.id === provider.id)!;
+    setDraft({ saved: stored, provider: stored, secret: {} });
+    paused = false;
+    return true;
   }
-  function submit(kind: "save" | "test" | "discover") {
+  function commit() {
+    unschedule();
+    if (e.dirty())
+      void e.run(async () => {
+        await save();
+      });
+  }
+  function schedule() {
+    unschedule();
+    if (!paused && e.dirty()) timer = setTimeout(commit, 400);
+  }
+  e.registerProvider({
+    dialogOpen: () => !!custom || !!editing(),
+    async saveBeforeLeave() {
+      unschedule();
+      // Invalid or locked drafts still use the editor's discard confirmation.
+      if (paused || providerIssue(draft()) || blocked(false)) return true;
+      return save();
+    },
+  });
+  cleanup(() => {
+    unschedule();
+    if (
+      e.dirty() &&
+      !paused &&
+      !e.busy() &&
+      !e.error() &&
+      !changed() &&
+      !blocked(false) &&
+      !providerIssue(draft())
+    )
+      void ai.saveProvider(providerInput(draft()), pendingCatalog());
+    secret.set({});
+  });
+  function patch(change: Partial<AiProvider>, immediate = false) {
+    if (!e.edit()) return;
+    paused = false;
+    const next = editProvider(draft(), change);
+    if (!sameTarget(next.provider, p())) clearProbeResults();
+    setDraft(next);
+    if (immediate) commit();
+    else schedule();
+  }
+  function updateModels(models: AiModel[]) {
+    patch({ models }, true);
+  }
+  function editModel(id?: string) {
+    e.error.set("");
+    editing.set({
+      initial: id ? p().models.find((m) => m.id === id) : undefined,
+    });
+  }
+  function applyModel(next?: AiModel, close = false) {
+    const original = editing()?.initial;
+    const models = p().models;
+    patch(
+      {
+        models: !next
+          ? models.filter((m) => m.id !== original?.id)
+          : original
+            ? models.map((m) => (m.id === original.id ? next : m))
+            : [...models, next],
+      },
+      close,
+    );
+    if (close) editing.set(undefined);
+  }
+  function changeKey(apiKey?: string) {
+    if (ai.vaultLocked() || !e.edit()) return;
+    paused = false;
+    unschedule();
+    clearProbeResults();
+    secret.set({ apiKey });
+  }
+  function request(model?: AiModel) {
     void e.run(async () => {
-      if (blocked(kind !== "save")) return;
+      if (blocked(true) || !(await save())) return;
       const issue = providerIssue(draft());
       if (issue) {
         e.error.set(tr(issue));
         return;
       }
-      const current = p(),
-        id = model();
-      if (changed()) {
-        const target = [
-          current.protocol,
-          current.baseUrl,
-          current.auth,
-          current.proxy.kind,
-          current.proxy.host,
-          current.proxy.port || "",
-        ].join(" ");
-        if (
-          !(await confirmAction(
-            "target",
-            tr("targetHint") + "\n\n" + target,
-          )) ||
-          !e.active() ||
-          blocked(kind !== "save")
-        )
-          return;
-      }
       const input = providerInput(draft());
-      if (kind === "test") {
-        const result = await ai.testProvider(input, id);
-        e.notice.set(tr("tested") + " · " + result.latencyMs + " ms");
-      } else if (kind === "discover") {
-        const ids = await ai.listModels(input);
-        discovered.set([...new Set(ids.filter((s) => s.trim()))]);
-        e.notice.set(tr("found") + " · " + discovered().length);
-      } else if (e.saved(await ai.saveProvider(input))) {
-        const saved = ai.providers().find((v) => v.id === current.id);
-        if (saved) draft.set({ provider: saved, saved, secret: {} });
-        else draft.set({ ...draft(), secret: {} });
+      if (model) {
+        // A catalog entry can be tested without adding it to the user's models.
+        input.provider = { ...input.provider, models: [model] };
+        showSpeedTip();
+        speeds.update((rows) => rows.set(model.id, "testing"));
+        try {
+          const { latencyMs } = await ai.testProvider(input, model.id);
+          speeds.update((rows) => rows.set(model.id, latencyMs));
+        } catch (cause) {
+          const failure = { code: errorCodeSuffix(cause) };
+          speeds.update((rows) => rows.set(model.id, failure));
+        } finally {
+          if (e.active() && !blocked(true)) showSpeedTip(model.id, true);
+        }
+        return;
       }
+      const results = await ai.listModels(input);
+      if (!e.active() || blocked(true)) return;
+      fetched.set(results);
+      const catalog = discovered();
+      const current = p();
+      const models = current.models.map((model) => {
+        const info = catalog.get(model.id);
+        return info ? fillModel(model, info) : model;
+      });
+      const updated = models.some((model, i) => model !== current.models[i]);
+      if (updated) {
+        setDraft(editProvider(draft(), { models }));
+        e.dirty.set(true);
+        if (!(await save())) return;
+      }
+      if (!results.length) e.error.set(tr("noModelsFound"));
     });
   }
   function remove() {
     void e.run(async () => {
-      const id = p().id;
+      const saved = fields().saved;
       if (
-        !(await confirmAction("delete", tr("deleteHint") + "\n" + p().name)) ||
+        !saved ||
+        !(await confirmAction(
+          "delete",
+          tr("deleteHint") + "\n" + saved.name,
+        )) ||
         !e.active()
       )
         return;
-      if (!e.saved(await ai.deleteProvider(id))) return;
-      const next = ai.providers()[0];
-      load(next ?? newProvider("OpenAI", "OpenAI"), next);
-      e.dirty.set(false);
+      if (e.saved(await ai.deleteProvider(saved.id)) && e.active())
+        props.close();
     });
   }
   function duplicate() {
-    // Only the saved endpoint has passed native checks against the source
-    // credentials. The new provider ID cannot perform that comparison.
-    const saved = draft().saved;
-    if (!saved) return;
-    const issue = providerIssue(draft());
-    if (issue === "invalidUrl" || issue === "invalidProxy") {
-      e.error.set(tr(issue));
-      return;
-    }
-    const savedIssue = providerIssue({ saved, provider: saved, secret: {} });
-    if (savedIssue) {
-      e.error.set(tr(savedIssue));
-      return;
-    }
-    e.leave(() =>
-      load(duplicateProvider(saved, saved.name + " " + tr("copySuffix"))),
-    );
+    void e.run(async () => {
+      if (!(await save())) return;
+      const source = fields().saved;
+      if (!source) return;
+      const copy = duplicateProvider(
+        source,
+        source.name + " " + tr("copySuffix"),
+      );
+      if (e.saved(await ai.saveProvider({ provider: copy })) && e.active())
+        props.select(copy.id);
+    });
   }
-  const narrow = () => windowSize().width < 960;
   return (
-    <View class="flex-1 min-h-0 flex-row">
-      <Scroll
-        testID="ai-provider-list"
-        class="shrink-0 border-r border-border bg-chrome"
-        style={{ width: narrow() ? 136 : 176 }}
-        contentStyle={{ padding: 10, gap: 8 }}
-      >
-        <Heading text={tr("providers")} />
-        <Choice
-          id="ai-preset"
-          label={tr("preset")}
-          value={preset()}
-          items={presetItems()}
-          onChange={(v) => preset.set(v as Preset)}
-        />
-        <Action
-          testID="ai-add-provider"
-          icon="plus"
-          label={tr("new")}
-          disabled={e.busy()}
-          onPress={() =>
-            e.leave(() => load(newProvider(preset(), presetTitle(preset()))))
-          }
-        />
-        <Each of={ai.providers()} key={(v) => v.id}>
-          {(v) => (
-            <Button
-              testID={"ai-provider-" + v().id}
-              accessibilityLabel={v().name}
-              class={`rounded-md p-2 gap-1 ${v().id === p().id ? "bg-selected" : "hover:bg-accent"}`}
-              onPress={() => e.leave(() => load(v(), v()))}
-            >
-              <Text class="text-(--text-size-13) font-medium text-foreground">
-                {v().name}
-              </Text>
-              <Text class="text-(--text-size-11) text-muted-foreground">
-                {tr(v().enabled ? "enabled" : "disabled")} · {v().models.length}
-              </Text>
-            </Button>
-          )}
-        </Each>
-        <If when={!draft().saved}>
-          <View class="rounded-md bg-selected p-2 gap-1">
-            <Text class="text-(--text-size-13) text-foreground">
-              {p().name}
-            </Text>
-            <Hint>{tr("draft")}</Hint>
-          </View>
-        </If>
-      </Scroll>
-      <View class="flex-1 min-w-0 min-h-0">
-        <View class="gap-2 p-3 border-b border-border">
-          <View class="flex-row flex-wrap gap-2 items-center">
-            <Action
-              testID="ai-save-provider"
-              label={tr("save")}
-              primary
-              disabled={e.busy() || blocked(false)}
-              onPress={() => submit("save")}
-            />
-            <Action
-              testID="ai-test"
-              label={tr("test")}
-              disabled={e.busy() || !model() || blocked(true)}
-              onPress={() => submit("test")}
-            />
-            <Action
-              testID="ai-copy-provider"
-              label={tr("copy")}
-              disabled={e.busy() || !draft().saved}
-              onPress={duplicate}
-            />
-            <Action
-              testID="ai-delete-provider"
-              label={tr("delete")}
-              disabled={e.busy() || !draft().saved}
-              onPress={remove}
-            />
-          </View>
-          <Segments
-            id="ai-provider-tab"
-            value={tab()}
-            items={items(["endpoint", "models", "advanced"])}
-            onChange={tab.set}
-          />
-        </View>
+    <View class="flex-1 min-w-0 min-h-0">
+      <View class={custom ? "flex-1 min-h-0 px-4" : "flex-1 min-h-0"}>
         <Scroll
           class="flex-1 min-h-0"
           testID="ai-provider-detail"
-          contentStyle={{ padding: 14, gap: 12 }}
+          contentStyle={
+            custom ? { padding: 14, gap: 12 } : { gap: 12, paddingBottom: 12 }
+          }
         >
-          <If when={changed()}>
-            <Hint>{tr("targetHint")}</Hint>
-          </If>
-          <If when={tab() === "endpoint"}>
-            <View class="flex-row gap-3 items-end">
-              <Field
-                compact
-                id="ai-name"
-                label={tr("name")}
-                value={p().name}
-                onChange={(name) => patch({ name })}
-              />
-              <Toggle
-                name="enabled"
-                value={p().enabled}
-                change={(enabled) => patch({ enabled })}
-              />
-            </View>
-            <Option
-              name="protocol"
-              value={p().protocol}
-              options={[
-                { value: "openai", title: "OpenAI · Chat Completions" },
-                { value: "responses", title: "OpenAI · Responses" },
-                { value: "anthropic", title: "Anthropic · Messages" },
-              ]}
-              change={(v) => patch({ protocol: v as AiProvider["protocol"] })}
-            />
-            <Segments
-              id="ai-url-kind"
-              value={p().fullUrl ? "fullUrl" : "baseUrl"}
-              items={items(["baseUrl", "fullUrl"])}
-              onChange={(v) => patch({ fullUrl: v === "fullUrl" })}
-            />
-            <Field
-              compact
-              id="ai-url"
-              label={tr("url")}
-              value={p().baseUrl}
-              onChange={(baseUrl) => patch({ baseUrl })}
-            />
-            <Hint>{tr("urlHint")}</Hint>
-            <Option
-              name="auth"
-              value={p().auth}
-              options={[
-                { value: "bearer", title: "Bearer" },
-                { value: "x-api-key", title: "x-api-key" },
-                { value: "none", title: tr("noKey") },
-              ]}
-              change={(v) => patch({ auth: v as AiProvider["auth"] })}
-            />
-            <If when={p().auth !== "none"}>
-              <Password
-                id="ai-key"
-                locked={ai.vaultLocked()}
-                label="API Key"
-                stored={!changed() && p().hasApiKey}
-                value={secret().apiKey}
-                change={(apiKey) => credentials({ apiKey })}
-              />
-            </If>
-            <Hint>{tr("keyHint")}</Hint>
-            <If
-              when={p().models.length > 0}
-              else={
-                <Action
-                  label={tr("configureModels")}
-                  onPress={() => tab.set("models")}
+          <If when={!custom}>
+            <View class="flex-row items-center gap-2 px-1">
+              <ProviderMark size={30} url={p().baseUrl} />
+              <View class="flex-1 min-w-0 gap-1">
+                <Input
+                  testID="ai-name"
+                  accessibilityLabel={tr("name")}
+                  value={p().name}
+                  placeholder={tr("name")}
+                  readonly={e.busy()}
+                  class="h-8 min-w-0 px-1 rounded-md text-(--text-size-16) font-semibold text-foreground hover:bg-accent focus:ring-1 focus:ring-ring"
+                  onChange={({ value }) => patch({ name: value })}
                 />
-              }
-            >
-              <Option
-                name="testModel"
-                value={model()}
-                options={p().models.map((m) => ({ value: m.id, title: m.id }))}
-                change={model.set}
-              />
-            </If>
-          </If>
-          <If when={tab() === "models"}>
-            <Models
-              models={p().models}
-              discovered={discovered()}
-              active={model()}
-              busy={e.busy()}
-              discoveryBlocked={blocked(true)}
-              select={model.set}
-              update={(models) => patch({ models })}
-              discover={() => submit("discover")}
-            />
-          </If>
-          <If when={tab() === "advanced"}>
-            <View class="flex-row gap-3 items-end">
-              <Numeric
-                required
-                name="timeout"
-                value={p().timeoutMs}
-                change={(v) => patch({ timeoutMs: v! })}
-              />
-              <Toggle
-                name="stream"
-                value={p().stream}
-                change={(stream) => patch({ stream })}
-              />
-            </View>
-            <Option
-              name="proxy"
-              value={p().proxy.kind}
-              options={items(["system", "direct", "http", "socks5"])}
-              change={(v) =>
-                proxy({
-                  kind: v as AiProxy["kind"],
-                  ...(["system", "direct"].includes(v)
-                    ? { host: "", username: "", port: 0 }
-                    : {}),
-                })
-              }
-            />
-            <If when={["http", "socks5"].includes(p().proxy.kind)}>
-              <View class="flex-row gap-2">
-                <Field
-                  compact
-                  id="ai-host"
-                  label={tr("host")}
-                  value={p().proxy.host}
-                  onChange={(host) => proxy({ host })}
-                />
-                <Numeric
-                  required
-                  name="port"
-                  value={p().proxy.port}
-                  change={(n) => proxy({ port: n! })}
-                />
+                <Hint>
+                  {protocols.find((v) => v.value === p().protocol)?.title}
+                </Hint>
               </View>
-              <Field
-                compact
-                id="ai-user"
-                label={tr("user")}
-                value={p().proxy.username}
-                onChange={(username) => proxy({ username })}
-              />
-              <Password
-                id="ai-password"
-                locked={ai.vaultLocked()}
-                label={tr("password")}
-                stored={!changed() && p().proxy.hasPassword}
-                value={secret().proxyPassword}
-                change={(proxyPassword) => credentials({ proxyPassword })}
-              />
-            </If>
-            <Heading text={tr("headers")} />
-            <Hint>{tr("headerHint")}</Hint>
-            <View class="flex-row gap-2 items-end">
-              <Field
-                compact
-                id="ai-header-name"
-                label={tr("header")}
-                value={header()}
-                onChange={header.set}
-              />
-              <Action
-                testID="ai-add-header"
-                label={tr("add")}
-                disabled={e.busy() || ai.vaultLocked()}
-                onPress={addHeader}
+              <If when={!!fields().saved}>
+                <IconButton
+                  testID="ai-copy-provider"
+                  label={tr("copy")}
+                  icon="copy"
+                  disabled={e.busy()}
+                  onPress={duplicate}
+                />
+                <IconButton
+                  testID="ai-delete-provider"
+                  label={tr("delete")}
+                  icon="trash"
+                  disabled={e.busy()}
+                  onPress={remove}
+                />
+              </If>
+              <Toggle
+                name="provider-enabled"
+                label={tr("enabled") + " · " + p().name}
+                value={p().enabled}
+                disabled={e.busy() || blocked(false)}
+                change={(enabled) => patch({ enabled }, true)}
               />
             </View>
-            <Each of={p().headers} key={(name) => name}>
-              {(name) => (
-                <View class="flex-row gap-2 items-end">
-                  <View class="flex-1">
-                    <Password
-                      id={`ai-header-${name()}`}
-                      locked={ai.vaultLocked()}
-                      label={name()}
-                      stored={
-                        !changed() && !!draft().saved?.headers.includes(name())
-                      }
-                      value={secret().headers?.[name()]}
-                      change={(v) => changeHeader(name(), v)}
-                    />
+            <View class="gap-2">
+              <Text class="px-3 font-medium text-(--text-size-13) text-muted-foreground">
+                {tr("endpoint")}
+              </Text>
+              <View class="rounded-xl border border-border bg-workspace">
+                <View class="flex-row items-center px-4 py-3 gap-3">
+                  <Text class="flex-1 font-medium text-(--text-size-13) text-foreground">
+                    API Key
+                  </Text>
+                  <View class="w-3/5 min-w-0">
+                    <If
+                      when={p().auth !== "none"}
+                      else={<Hint>{tr("noKey")}</Hint>}
+                    >
+                      <Password
+                        inline
+                        id="ai-key"
+                        locked={ai.vaultLocked()}
+                        label="API Key"
+                        stored={!changed() && p().hasApiKey}
+                        value={secret().apiKey}
+                        change={changeKey}
+                        commit={schedule}
+                      />
+                    </If>
                   </View>
-                  <Action
-                    label={tr("remove")}
-                    disabled={e.busy() || ai.vaultLocked()}
-                    onPress={() => {
-                      changeHeader(name());
-                      patch({
-                        headers: p().headers.filter((k) => k !== name()),
-                      });
-                    }}
+                </View>
+                <View class="flex-row items-center px-4 py-3 gap-3 border-t border-border">
+                  <Text class="flex-1 font-medium text-(--text-size-13) text-foreground">
+                    {tr(p().fullUrl ? "fullUrl" : "baseUrl")}
+                  </Text>
+                  <Input
+                    testID="ai-url"
+                    accessibilityLabel={tr("url")}
+                    class={`w-3/5 ${compactInputClass}`}
+                    value={p().baseUrl}
+                    readonly={e.busy()}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="off"
+                    onChange={({ value }) => patch({ baseUrl: value })}
+                    onSubmit={commit}
                   />
                 </View>
-              )}
-            </Each>
+              </View>
+            </View>
+          </If>
+          <If when={custom}>
+            <View class="gap-3">
+              <View class="flex-row gap-3 items-end">
+                <Field
+                  compact
+                  id="ai-name"
+                  label={tr("name")}
+                  value={p().name}
+                  onChange={(name) => patch({ name })}
+                />
+                <Toggle
+                  name="enabled"
+                  value={p().enabled}
+                  change={(enabled) => patch({ enabled })}
+                />
+              </View>
+              <Option
+                name="protocol"
+                value={p().protocol}
+                options={protocols}
+                change={(v) => patch({ protocol: v as AiProvider["protocol"] })}
+              />
+              <Segments
+                id="ai-url-kind"
+                value={p().fullUrl ? "fullUrl" : "baseUrl"}
+                items={items(["baseUrl", "fullUrl"])}
+                onChange={(v) => patch({ fullUrl: v === "fullUrl" })}
+              />
+              <Field
+                compact
+                id="ai-url"
+                label={tr("url")}
+                value={p().baseUrl}
+                onChange={(baseUrl) => patch({ baseUrl })}
+              />
+              <Hint>{tr("urlHint")}</Hint>
+              <Option
+                name="auth"
+                value={p().auth}
+                options={[
+                  { value: "bearer", title: "Bearer" },
+                  { value: "x-api-key", title: "x-api-key" },
+                  { value: "none", title: tr("noKey") },
+                ]}
+                change={(v) => patch({ auth: v as AiProvider["auth"] })}
+              />
+              <If when={p().auth !== "none"}>
+                <Password
+                  id="ai-key"
+                  locked={ai.vaultLocked()}
+                  label="API Key"
+                  stored={!changed() && p().hasApiKey}
+                  value={secret().apiKey}
+                  change={changeKey}
+                  commit={schedule}
+                />
+              </If>
+              <Hint>{tr(fields().saved ? "keyHint" : "newKeyHint")}</Hint>
+            </View>
+          </If>
+          <If when={!custom}>
+            <ProviderModels
+              editor={e}
+              provider={p()}
+              discovered={discovered()}
+              fetch={() => request()}
+              test={request}
+              speed={(id) => speeds().get(id)}
+              speedTip={speedTip()}
+              onSpeedTip={(id, open) => {
+                if (open) showSpeedTip(id);
+                else if (speedTip() === id) showSpeedTip();
+              }}
+              fetchLocked={blocked(true)}
+              locked={blocked(false)}
+              edit={editModel}
+              update={updateModels}
+            />
           </If>
         </Scroll>
       </View>
+      <If when={custom}>
+        <View class="border-t border-border bg-chrome px-7 py-4 gap-2">
+          <ErrorText message={e.error()} />
+          <If when={ai.vaultLocked()}>
+            <View class="flex-row items-center gap-2">
+              <View class="flex-1">
+                <Hint>{tr("locked")}</Hint>
+              </View>
+              <Action
+                testID="ai-provider-unlock"
+                label={t("credentials.unlock")}
+                disabled={e.busy()}
+                onPress={() => e.leave(() => props.onUnlock?.())}
+              />
+            </View>
+          </If>
+          <View class="flex-row items-center gap-3">
+            <View class="flex-1 min-w-0">
+              <If when={!e.busy() && !!e.notice()}>
+                <Hint>{e.notice()}</Hint>
+              </If>
+            </View>
+            <Action
+              testID="ai-provider-back"
+              label={tr("backToList")}
+              primary
+              disabled={e.busy()}
+              onPress={props.close}
+            />
+          </View>
+        </View>
+      </If>
+      <If when={!!editing()}>
+        <ModelDialog
+          initial={editing()?.initial}
+          anthropic={p().protocol === "anthropic"}
+          busy={e.busy()}
+          locked={blocked(false)}
+          error={e.error()}
+          lookup={(id) => discovered().get(id)}
+          exists={(id) => p().models.some((m) => m.id === id)}
+          close={() => {
+            editing.set(undefined);
+            if (!paused) commit();
+          }}
+          apply={applyModel}
+        />
+      </If>
     </View>
   );
 }

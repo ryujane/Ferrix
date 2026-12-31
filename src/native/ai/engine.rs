@@ -13,7 +13,6 @@ use crate::native::{
 use nsh_core::prelude::*;
 use registry::{Answer, Probe, Prompt, REGISTRY, Run, Targets, nonce, unbound};
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -27,6 +26,7 @@ mod budget;
 mod conversation;
 mod output;
 mod registry;
+pub(crate) use output::check_id;
 #[cfg(test)]
 mod tests;
 
@@ -105,13 +105,13 @@ impl AiChat {
     }
 
     /// Remove the target ID and its grants from the conversation.
-    /// Removing a binding cancels the conversation's active run.
+    /// Removing a binding cancels a run that includes this target.
     pub fn unbind(session_id: String, target_id: String) {
         REGISTRY.lock().unwrap().unbind(&(session_id, target_id));
     }
 
-    /// Revoke all provider grants for the conversation's target ID and cancel
-    /// the active run. Keep the binding for future authorization.
+    /// Revoke all provider grants for this target and cancel any run using it.
+    /// Keep the binding for future authorization.
     pub fn revoke(session_id: String, target_id: String) {
         REGISTRY.lock().unwrap().revoke(&(session_id, target_id));
     }
@@ -142,13 +142,18 @@ impl AiChat {
         Ok(id)
     }
 
-    /// Drain the run ID's ordered events as a JSON array, possibly empty.
-    /// Reading the terminal event retires the run ID.
-    pub fn poll(run_id: String) -> Result<String, JsError> {
-        REGISTRY.lock().unwrap().poll(&run_id)
+    /// Deliver ordered events as JSON until the terminal event has been handled.
+    pub async fn listen(
+        run_id: String,
+        #[args(events_json)] listener: Callback<String>,
+    ) -> Result<(), JsError> {
+        deliver_events(&run_id, async |json| {
+            listener.call_async(json).await.map_err(|_| unavailable())
+        })
+        .await
     }
 
-    /// Request cancellation by run ID. Keep polling for the terminal event.
+    /// Request cancellation by run ID. The listener receives the terminal event.
     /// An interrupted write may have executed and is never retried automatically.
     pub fn cancel(run_id: String) {
         if let Ok(run) = REGISTRY.lock().unwrap().get(&run_id) {
@@ -159,10 +164,12 @@ impl AiChat {
     /// Answer the pending request ID for this run. Use `once` for this run,
     /// `session` for this conversation, provider and target, or `deny` to refuse.
     /// Cross-provider history transfers accept only `once` or `deny`.
+    /// Only a pending mode switch accepts `agent`. This grants no Redis access.
     pub fn authorize(run_id: String, request_id: String, scope: String) -> Result<(), JsError> {
         let choice = match scope.as_str() {
             "once" => Answer::Once,
             "session" => Answer::Session,
+            "agent" => Answer::EnableAgent,
             "deny" => Answer::Deny,
             _ => return Err(invalid()),
         };
@@ -171,6 +178,16 @@ impl AiChat {
             .unwrap()
             .get(&run_id)?
             .answer(&request_id, choice)
+    }
+
+    /// Resume a connection switch after binding the exact live session.
+    /// The worker verifies the new binding before retiring the old routes.
+    pub fn target_bound(run_id: String, binding_id: String) -> Result<(), JsError> {
+        REGISTRY
+            .lock()
+            .unwrap()
+            .get(&run_id)?
+            .answer(&binding_id, Answer::Bound)
     }
 
     /// Allow or deny the run's pending command request ID exactly once.
@@ -193,7 +210,7 @@ impl AiChat {
             .answer(&request_id, Answer::Resume)
     }
 
-    /// Use AiProviderInput JSON to fetch model IDs as a JSON array.
+    /// Fetch model IDs and optional capabilities, token limits and prices as JSON.
     /// Provider changes or a vault lock cancel the request.
     pub fn list_models(input_json: String, sys: System) -> Result<Later<String>, JsError> {
         probe(input_json, None, path(sys)?)
@@ -211,15 +228,38 @@ impl AiChat {
     }
 }
 
+pub(crate) async fn deliver_events(
+    id: &str,
+    mut send: impl AsyncFnMut(String) -> Result<(), JsError>,
+) -> Result<(), JsError> {
+    let run = REGISTRY.lock().unwrap().subscribe(id)?;
+    loop {
+        let (events, finished) = run.next_events().await;
+        // Await the JS callback for backpressure. New arrivals stay ordered
+        // in the run mailbox while the UI is handling the previous delivery.
+        let result = send(encode(&events)?).await;
+        if finished || result.is_err() {
+            if !finished {
+                run.cancel.cancel();
+            }
+            REGISTRY.lock().unwrap().retire(id);
+            return result;
+        }
+    }
+}
+
 fn probe(json: String, model_id: Option<String>, path: PathBuf) -> Result<Later<String>, JsError> {
     let input: AiProviderInput = decode(&Zeroizing::new(json))?;
     let task = Probe::register(&input.provider.id);
     let (mut tx, rx) = tokio::sync::oneshot::channel();
     runtime()?.spawn(async move {
         let work = async {
-            let resolved = tokio::task::spawn_blocking(move || store::resolve_input(&path, input))
-                .await
-                .map_err(|_| unavailable())??;
+            let (resolved, owner, path) = tokio::task::spawn_blocking(move || {
+                let (resolved, owner) = store::resolve_input(&path, input)?;
+                Ok::<_, JsError>((resolved, owner, path))
+            })
+            .await
+            .map_err(|_| unavailable())??;
             if let Some(id) = model_id {
                 output::check_id(&id, &resolved.secret)?;
                 let model = resolved
@@ -237,9 +277,19 @@ fn probe(json: String, model_id: Option<String>, path: PathBuf) -> Result<Later<
             } else {
                 let models = transport::list_models(&resolved, &task.token).await?;
                 for model in &models {
-                    output::check_id(model, &resolved.secret)?;
+                    output::check_id(&model.id, &resolved.secret)?;
                 }
-                encode(&models)
+                let json = encode(&models)?;
+                if let Some(owner) = owner {
+                    tokio::task::spawn_blocking(move || {
+                        store::cache_models(&path, owner, &json)?;
+                        Ok(json)
+                    })
+                    .await
+                    .map_err(|_| unavailable())?
+                } else {
+                    Ok(json)
+                }
             }
         };
         let result = tokio::select! {

@@ -52,10 +52,79 @@ function Fixture() {
         status: "done",
         key: "demo",
       },
+      {
+        id: "stopped",
+        name: "redis_server_info",
+        targetId: "a",
+        command: "INFO stats",
+        status: "cancelled",
+        risk: "read",
+      },
     ],
     cost: 0,
     durationMs: 100,
   };
+  const messages = signal([reply]);
+  let toolStep = 0;
+  function advanceTools() {
+    toolStep++;
+    const intro = "Checking Redis.";
+    const middle = "Finished reading";
+    const tools = reply.tools!.map((tool) => ({
+      ...tool,
+      contentOffset: intro.length,
+      status: toolStep === 1 && tool.id === "t" ? "running" as const : tool.status,
+    }));
+    if (toolStep > 3) tools.push({
+      id: "follow-up", name: "redis_scan_keys", targetId: "a", command: "SCAN 0",
+      contentOffset: intro.length + middle.length, status: "done",
+    });
+    messages.set([{
+      ...reply,
+      status: toolStep > 3 ? "done" : "streaming",
+      content: intro + (toolStep > 2 ? middle : "") + (toolStep > 3 ? "Found two keys." : ""),
+      reasoning: "Check the selected DB." + (toolStep > 2 ? "Scan the matching keys." : ""),
+      reasoningPositions: [
+        { contentOffset: intro.length, toolCount: 0, reasoningOffset: 0 },
+        ...(toolStep > 2 ? [{
+          contentOffset: intro.length, toolCount: 2, reasoningOffset: "Check the selected DB.".length,
+        }] : []),
+      ],
+      tools,
+    }]);
+  }
+  let step = 0;
+  function advanceReply() {
+    const chunks = ["", "剩余", "剩余时间"];
+    messages.set([
+      {
+        id: "2",
+        role: "user",
+        createdAt: 2,
+        content: "TTL?",
+        providerName: "User provider",
+        modelName: "User model",
+      },
+      {
+        id: "3",
+        role: "assistant",
+        createdAt: 3,
+        providerName: "Reply provider",
+        modelName: "Reply model",
+        usage: step < chunks.length ? undefined : {
+          inputTokens: 20675,
+          outputTokens: 824,
+          cachedTokens: 9118,
+          cacheWriteTokens: 0,
+          reasoningTokens: 219,
+        },
+        cost: step < chunks.length ? undefined : 0.003483,
+        status: step < chunks.length ? "streaming" : "done",
+        content: chunks[step] ?? "剩余时间",
+      },
+    ]);
+    step++;
+  }
   const run = signal<AiRun>(),
     output = signal("idle"),
     bound = signal(true);
@@ -64,13 +133,16 @@ function Fixture() {
   const ai = {
     current: () => ({
       id: "chat",
-      mode: "agent",
+      mode: run()?.event?.type === "authorize" || run()?.event?.type === "agentMode"
+        ? "ask"
+        : "agent",
       providerId: "Example",
       model: "fixture",
-      targets: [target],
-      messages: [reply],
+      targets: run()?.event?.type === "agentMode" ? [] : [target],
+      messages: messages(),
     }),
     run,
+    queue: () => [],
     target: () => target,
     bound,
     locked: () => false,
@@ -88,8 +160,6 @@ function Fixture() {
       output.set(id + "/" + text);
       run.set({
         purpose: "command",
-        startedAt: 2,
-        plan: "",
         event: {
           type: "approve",
           requestId: "review",
@@ -110,6 +180,10 @@ function Fixture() {
       output.set(id + "/" + scope);
       run.set(undefined);
     },
+    enableAgent(id: string) {
+      output.set(id + "/agent");
+      run.set(undefined);
+    },
     approve(id: string, allow: boolean) {
       output.set(id + "/" + allow);
       run.set(undefined);
@@ -120,6 +194,7 @@ function Fixture() {
       <View class="flex-1 bg-workspace">
         <AiMessages
           ai={ai}
+          onEdit={(message) => output.set(`edit/${message.id}`)}
           onOpenKey={(dest, key) => output.set(dest.database + "/" + key)}
           onInsertCommand={(text) => output.set("insert/" + text)}
           onOpenConsole={() => output.set("open")}
@@ -132,6 +207,12 @@ function Fixture() {
           class="h-8"
         />
         <View class="flex-row gap-2">
+          <Button testID="advance" onPress={advanceReply}>
+            <Text>Next</Text>
+          </Button>
+          <Button testID="advance-tools" onPress={advanceTools}>
+            <Text>Tools</Text>
+          </Button>
           <Button testID="add" onPress={() => void addAttachment(ai)}>
             <Text>Add</Text>
           </Button>
@@ -150,12 +231,35 @@ function Fixture() {
         </Button>
         <View class="flex-row gap-2">
           <Button
+            testID="mode"
+            onPress={() => {
+              messages.set([{
+                ...reply,
+                content: "我先确认当前 Redis 连接。",
+                status: "streaming",
+                tools: [{
+                  id: "list", name: "list_sessions", targetId: "", command: "",
+                  contentOffset: "我先确认当前 Redis 连接。".length,
+                  status: "done", result: "target-1 · Demo · DB 2",
+                }],
+              }]);
+              run.set({
+                purpose: "chat",
+                event: {
+                  type: "agentMode",
+                  requestId: "mode",
+                  reason: "Set an expiry on the demo key.",
+                },
+              });
+            }}
+          >
+            <Text>Mode</Text>
+          </Button>
+          <Button
             testID="history"
             onPress={() =>
               run.set({
                 purpose: "chat",
-                startedAt: 3,
-                plan: "",
                 event: {
                   type: "history",
                   providerId: "Example",
@@ -168,18 +272,24 @@ function Fixture() {
           </Button>
           <Button
             testID="authorize"
-            onPress={() =>
+            onPress={() => {
+              messages.set([{
+                ...reply,
+                content: "",
+                tools: [{
+                  id: "selected", name: "switch_connection", targetId: "", command: "",
+                  status: "done", result: "Demo · DB 2",
+                }],
+              }]);
               run.set({
                 purpose: "chat",
-                startedAt: 4,
-                plan: "",
                 event: {
                   type: "authorize",
                   targetId: target.id,
                   requestId: "read",
                 },
-              })
-            }
+              });
+            }}
           >
             <Text>Read</Text>
           </Button>

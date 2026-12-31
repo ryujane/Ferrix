@@ -22,6 +22,23 @@ pub(crate) struct AiParameters {
     pub reasoning_effort: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Deserialize, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ModelField {
+    ContextWindow,
+    MaxTokens,
+    InputPrice,
+    OutputPrice,
+    CachedPrice,
+    CacheWritePrice,
+    Vision,
+    Tools,
+    Reasoning,
+    ImageOutput,
+    Embedding,
+    SupportedEfforts,
+}
+
 #[derive(Clone, PartialEq, Deserialize, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AiModel {
@@ -31,6 +48,15 @@ pub(crate) struct AiModel {
     pub vision: String,
     pub tools: String,
     pub reasoning: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_efforts: Vec<String>,
+    // Missing on older records. An empty list means all discovered fields can refresh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual_fields: Option<Vec<ModelField>>,
     pub context_window: u32,
     pub max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,6 +65,8 @@ pub(crate) struct AiModel {
     pub output_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_price: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,7 +151,14 @@ pub(crate) struct AiPreferences {
     pub language: String,
     pub instructions: String,
     pub templates: Vec<AiTemplate>,
-    pub parameters: AiParameters,
+    // Older databases and v1 exports contain this key. Never apply or re-export it.
+    #[serde(
+        default,
+        rename = "parameters",
+        skip_serializing,
+        deserialize_with = "discard_parameters"
+    )]
+    pub legacy_parameters: (),
     pub auto_title: bool,
     pub auto_compact: bool,
     pub history_days: u32,
@@ -155,6 +190,20 @@ pub(crate) struct AiStats {
     pub cost: Option<f64>,
 }
 
+#[derive(Clone, PartialEq, Deserialize, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AiUsagePoint {
+    pub period: String,
+    pub bucket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days_ago: Option<u32>,
+    pub requests: u64,
+    pub messages: u64,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_tokens: Option<u64>,
+}
+
 #[derive(Clone, PartialEq, Deserialize, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AiTarget {
@@ -163,6 +212,17 @@ pub(crate) struct AiTarget {
     pub name: String,
     pub database: u32,
     pub generation: String,
+}
+
+/// Discovery metadata for one turn. Only AiTarget can hold a binding.
+#[derive(Clone, PartialEq, Deserialize, Debug, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AiConnection {
+    pub id: String,
+    pub name: String,
+    pub generation: String,
+    pub cluster: bool,
+    pub database: u32,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Debug, Serialize, Default)]
@@ -189,6 +249,9 @@ pub(crate) struct AiContext {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AiTool {
     pub id: String,
+    // JS string index in the saved reply. Older messages group tools at the top.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_offset: Option<u32>,
     pub target_id: String,
     pub name: String,
     pub command: String,
@@ -207,6 +270,14 @@ pub(crate) struct AiTool {
     pub duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Debug, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AiReasoningPosition {
+    pub content_offset: u32,
+    pub reasoning_offset: u32,
+    pub tool_count: u32,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Debug, Serialize, Default)]
@@ -230,6 +301,8 @@ pub(crate) struct AiMessage {
     pub context: Option<Vec<AiContext>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_positions: Option<Vec<AiReasoningPosition>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<AiTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,6 +347,7 @@ pub(crate) struct AiSnapshot {
     pub preferences: AiPreferences,
     pub sessions: Vec<AiSession>,
     pub stats: Vec<AiStats>,
+    pub usage_trend: Vec<AiUsagePoint>,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Debug, Serialize, Default)]
@@ -288,6 +362,8 @@ pub(crate) struct AiRequest {
     pub command: Option<Vec<String>>,
     pub temporary: bool,
     pub targets: Vec<AiTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<AiConnection>,
     pub messages: Vec<AiMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -337,6 +413,10 @@ impl Default for AiBudget {
     }
 }
 
+fn discard_parameters<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    AiParameters::deserialize(input).map(drop)
+}
+
 impl Default for AiPreferences {
     fn default() -> Self {
         Self {
@@ -345,7 +425,7 @@ impl Default for AiPreferences {
             language: "auto".into(),
             instructions: String::new(),
             templates: Vec::new(),
-            parameters: AiParameters::default(),
+            legacy_parameters: (),
             auto_title: true,
             auto_compact: true,
             history_days: 0,
@@ -371,9 +451,6 @@ pub(crate) enum AiEvent {
     Reasoning {
         text: String,
     },
-    Plan {
-        text: String,
-    },
     Usage {
         usage: AiUsage,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -390,6 +467,16 @@ pub(crate) enum AiEvent {
         request_id: String,
         provider_id: String,
     },
+    AgentMode {
+        request_id: String,
+        reason: String,
+    },
+    AgentModeEnabled,
+    BindTarget {
+        binding_id: String,
+        target: AiTarget,
+    },
+    TargetSwitched,
     Approve {
         request_id: String,
         tool: AiTool,
@@ -458,6 +545,17 @@ mod tests {
             messages: vec![AiMessage {
                 provider_name: Some("Previous provider".into()),
                 model_name: Some("Previous model".into()),
+                content: "查询结果".into(),
+                reasoning: Some("摘要".into()),
+                reasoning_positions: Some(vec![AiReasoningPosition {
+                    content_offset: 2,
+                    reasoning_offset: 0,
+                    tool_count: 1,
+                }]),
+                tools: Some(vec![AiTool {
+                    content_offset: Some(2),
+                    ..Default::default()
+                }]),
                 ..Default::default()
             }],
             ..Default::default()
@@ -466,6 +564,19 @@ mod tests {
         assert_eq!(stored["summaryProviders"], json!(["first", "second"]));
         assert_eq!(stored["messages"][0]["providerName"], "Previous provider");
         assert_eq!(from_value::<AiSession>(stored.clone()).unwrap(), session);
+        stored["messages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoningPositions");
+        let tool = stored["messages"][0]["tools"][0].as_object_mut().unwrap();
+        assert_eq!(tool.remove("contentOffset"), Some(json!(2)));
+        let legacy = from_value::<AiSession>(stored.clone()).unwrap();
+        assert_eq!(legacy.messages[0].reasoning.as_deref(), Some("摘要"));
+        assert!(legacy.messages[0].reasoning_positions.is_none());
+        assert_eq!(
+            legacy.messages[0].tools.as_ref().unwrap()[0].content_offset,
+            None
+        );
         stored["authorized"] = json!(true);
         assert!(from_value::<AiSession>(stored).is_err());
     }

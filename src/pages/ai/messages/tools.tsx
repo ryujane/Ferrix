@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { computed, linkedSignal, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Action } from "../../../components/action";
 import type { AiEvent, AiTool } from "../../../data/ai/contract";
@@ -35,7 +35,9 @@ function ToolDetails(props: { tool: AiTool; review?: boolean }) {
   const tool = () => props.tool;
   return (
     <View class="gap-2">
-      <Detail label={m("command")} value={tool().command} />
+      <If when={!!tool().command}>
+        <Detail label={m("command")} value={tool().command} />
+      </If>
       <If when={props.review || !!tool().before}>
         <Detail label={m("before")} value={tool().before || m("unavailable")} />
       </If>
@@ -57,59 +59,82 @@ function ToolDetails(props: { tool: AiTool; review?: boolean }) {
 function ToolRow(props: {
   actions: MessageActions;
   tool: AiTool;
-  expanded: boolean;
+  listOpen: boolean;
 }) {
+  const expanded = signal(false);
   const ai = props.actions.ai,
     tool = () => props.tool;
   const target = () => ai.target(tool().targetId);
-  const link = () => ai.bound(tool().targetId) && verifiedKey(tool(), target());
+  const link = () =>
+    !!tool().targetId && ai.bound(tool().targetId) && verifiedKey(tool(), target());
   return (
-    <View class="gap-1 border-t border-border pt-2">
-      <Text
-        class={`text-(--text-size-12) ${failed(tool()) ? "text-destructive" : "text-muted-foreground"}`}
-      >
-        {tool().name} · {m(tool().status)}
-        {tool().durationMs !== undefined
-          ? " · " + duration(tool().durationMs!)
-          : ""}
-      </Text>
-      <If when={!!link()}>
+    <If when={props.listOpen}>
+      <View class="gap-1 border-t border-border pt-2">
         <Button
-          testID="ai-tool-key"
-          class="rounded p-1 hover:bg-accent"
-          onPress={() => {
-            const hit = link();
-            if (hit) props.actions.onOpenKey(hit.target, hit.key);
-          }}
+          testID={`ai-tool-toggle-${tool().id}`}
+          class="flex-row items-center rounded hover:bg-accent"
+          onPress={() => expanded.set(!expanded())}
         >
-          <Text class="text-(--text-size-12) text-steel font-mono">
-            {target() ? destination(target()!) : ""} ↗{" "}
-            {visible(JSON.stringify(tool().key ?? ""))}
+          <Text
+            class={`text-(--text-size-12) ${failed(tool()) ? "text-destructive" : "text-muted-foreground"}`}
+          >
+            {expanded() ? "▾ " : "▸ "}
+            {tool().name} · {m(tool().status)}
+            {tool().durationMs !== undefined
+              ? " · " + duration(tool().durationMs!)
+              : ""}
           </Text>
         </Button>
-      </If>
-      <If when={props.expanded || failed(tool()) || tool().status !== "done"}>
-        <Text class="text-(--text-size-11) text-muted-foreground">
-          {target() ? destination(target()!) : m("unbound")}
-        </Text>
-        <ToolDetails tool={tool()} />
-      </If>
-    </View>
+        <If when={expanded()}>
+          <If when={!!link()}>
+            <Button
+              testID="ai-tool-key"
+              class="rounded p-1 hover:bg-accent"
+              onPress={() => {
+                const hit = link();
+                if (hit) props.actions.onOpenKey(hit.target, hit.key);
+              }}
+            >
+              <Text class="text-(--text-size-12) text-steel font-mono">
+                {target() ? destination(target()!) : ""} ↗{" "}
+                {visible(JSON.stringify(tool().key ?? ""))}
+              </Text>
+            </Button>
+          </If>
+          <If when={!!tool().targetId}>
+            <Text class="text-(--text-size-11) text-muted-foreground">
+              {target() ? destination(target()!) : m("unbound")}
+            </Text>
+          </If>
+          <ToolDetails tool={tool()} />
+        </If>
+      </View>
+    </If>
   );
 }
 
 export function Tools(props: { actions: MessageActions; tools: AiTool[] }) {
-  const expanded = signal(false);
-  const finished = () =>
-    props.tools.filter((tool) => failed(tool) || tool.status === "done").length;
+  const finished = computed(() =>
+    props.tools.reduce(
+      (count, tool) =>
+        tool.status === "pending" || tool.status === "running" ? count : count + 1,
+      0,
+    ),
+  );
+  // Only a new batch or its completion should override a manual toggle.
+  const completedCount = computed(() =>
+    finished() === props.tools.length ? finished() : 0,
+  );
+  const listOpen = linkedSignal(() => completedCount() === 0);
   return (
     <View class="gap-2 rounded border border-border p-2">
       <Button
+        testID="ai-tools-toggle"
         class="flex-row items-center gap-1 hover:bg-accent"
-        onPress={() => expanded.set(!expanded())}
+        onPress={() => listOpen.set(!listOpen())}
       >
         <Text class="text-(--text-size-12) font-semibold text-foreground">
-          {expanded() ? "▾ " : "▸ "}
+          {listOpen() ? "▾ " : "▸ "}
           {m("tools")} · {finished()}/{props.tools.length}
         </Text>
       </Button>
@@ -118,7 +143,7 @@ export function Tools(props: { actions: MessageActions; tools: AiTool[] }) {
           <ToolRow
             actions={props.actions}
             tool={tool()}
-            expanded={expanded()}
+            listOpen={listOpen()}
           />
         )}
       </Each>
@@ -145,9 +170,10 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
   const valid = () =>
     live() &&
     !!target &&
-    ai.current()?.mode === "agent" &&
+    (event.type === "authorize" || ai.current()?.mode === "agent") &&
     ai.bound(target.id) &&
     ai.target(target.id)?.generation === target.generation;
+  const canSwitch = () => live() && ai.current()?.mode === "ask";
   const unknown = tool && tool.risk !== "read" && tool.risk !== "write";
   function deny() {
     if (!live()) return;
@@ -184,6 +210,17 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
           }
         />
       </If>
+      <If when={event.type === "agentMode"}>
+        <If when={event.type === "agentMode" && !!event.reason}>
+          <Detail
+            label={m("modeReason")}
+            value={event.type === "agentMode" ? event.reason : ""}
+          />
+        </If>
+        <Text class="text-(--text-size-12)/(--line-height-16) text-foreground">
+          {m("modeScope")}
+        </Text>
+      </If>
       <If when={event.type === "authorize"}>
         <Text class="text-(--text-size-12) text-foreground">{m("scope")}</Text>
       </If>
@@ -213,6 +250,17 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
           label={m(event.type === "budget" ? "stop" : "deny")}
           onPress={deny}
         />
+        <If when={event.type === "agentMode"}>
+          <Action
+            compact
+            testID="ai-switch-agent"
+            label={m("switchAgent")}
+            disabled={!canSwitch()}
+            onPress={() => {
+              if (canSwitch()) ai.enableAgent(id);
+            }}
+          />
+        </If>
         <If when={event.type === "approve"}>
           <Action
             compact

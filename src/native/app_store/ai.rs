@@ -23,12 +23,16 @@ mod stats;
 mod tests;
 
 pub(super) use providers::verify_material;
-pub(crate) use providers::{resolve_input, resolve_provider};
+pub(crate) use providers::{cache_models, resolve_input, resolve_provider};
 pub(crate) use stats::record_usage;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS ai_providers (
         id TEXT PRIMARY KEY, config TEXT NOT NULL, credential_ref TEXT UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS ai_model_catalogs (
+        provider_id TEXT PRIMARY KEY REFERENCES ai_providers(id) ON DELETE CASCADE,
+        models TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS ai_preferences (
         id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL
@@ -39,7 +43,11 @@ pub(super) const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS ai_sessions_recent ON ai_sessions(updated_at DESC,id);
     CREATE TABLE IF NOT EXISTS ai_stats (
         provider_id TEXT NOT NULL, model TEXT NOT NULL, period TEXT NOT NULL,
-        bucket TEXT NOT NULL, stats TEXT NOT NULL, PRIMARY KEY(provider_id,model,period)
+        bucket TEXT NOT NULL, stats TEXT NOT NULL, PRIMARY KEY(period,bucket,provider_id,model)
+    );
+    CREATE TABLE IF NOT EXISTS ai_usage_trend (
+        period TEXT NOT NULL, bucket TEXT NOT NULL, stats TEXT NOT NULL,
+        PRIMARY KEY(period,bucket)
     );";
 
 const MIB: usize = 1024 * 1024;
@@ -100,6 +108,9 @@ fn snapshot(db: &Connection) -> Result<String, JsError> {
         )
         .map_err(store_error)?;
     }
+    let today: String = db
+        .query_row("SELECT date('now','localtime')", [], |r| r.get(0))
+        .map_err(store_error)?;
     encode(&AiSnapshot {
         providers: providers::list_providers(db)?,
         preferences,
@@ -107,7 +118,8 @@ fn snapshot(db: &Connection) -> Result<String, JsError> {
             db,
             "SELECT session FROM ai_sessions ORDER BY updated_at DESC,id",
         )?,
-        stats: stats::read(db)?,
+        stats: stats::read(db, &today)?,
+        usage_trend: stats::trend(db, &today)?,
     })
 }
 
@@ -226,14 +238,25 @@ impl AiStore {
         update(sys, |_, _| Ok(()))
     }
 
-    /// Save one provider and its models. Secret fields are write-only.
-    pub fn save_provider(input: String, sys: System) -> Result<Later<String>, JsError> {
+    /// Read the last successful discovery without contacting the provider or opening the vault.
+    pub fn cached_models(id: String, sys: System) -> Result<Later<String>, JsError> {
+        task(sys, move |path| {
+            providers::cached_models(&open_metadata(path)?, &id)
+        })
+    }
+
+    /// Save one provider, its selected models and any catalog fetched with unsaved settings.
+    pub fn save_provider(
+        input: String,
+        catalog: Option<String>,
+        sys: System,
+    ) -> Result<Later<String>, JsError> {
         let input = Zeroizing::new(input);
-        if input.len() > 4 * MIB {
+        if input.len() > 4 * MIB || catalog.as_ref().is_some_and(|json| json.len() > 64 * MIB) {
             return Err(invalid());
         }
         update(sys, move |path, db| {
-            providers::save(path, db, parse(&input)?)
+            providers::save(path, db, parse(&input)?, catalog.as_deref())
         })
     }
 
@@ -270,10 +293,7 @@ impl AiStore {
 
     /// Reset usage counters without deleting chats.
     pub fn reset_stats(sys: System) -> Result<Later<String>, JsError> {
-        update(sys, |_, db| {
-            db.execute_batch("DELETE FROM ai_stats;")
-                .map_err(store_error)
-        })
+        update(sys, |_, db| stats::reset(db))
     }
 
     /// Export provider metadata and preferences only.

@@ -15,7 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 pub(crate) mod ai;
-pub(super) const SCHEMA_VERSION: u32 = 4;
+pub(super) const SCHEMA_VERSION: u32 = 7;
 
 const FILE_NAME: &str = "app.sqlite3";
 
@@ -229,11 +229,22 @@ fn open_database(path: &Path, migration_vault: Option<&dyn Vault>) -> Result<Con
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
     }
-    if version == 3 {
+    if matches!(version, 3..=6) {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(store_error)?;
+        // The old primary key retained only one daily bucket per model.
+        if version >= 4 {
+            tx.execute_batch("ALTER TABLE ai_stats RENAME TO ai_stats_old;")
+                .map_err(store_error)?;
+        }
         tx.execute_batch(ai::SCHEMA).map_err(store_error)?;
+        if version >= 4 {
+            tx.execute_batch(
+                "INSERT INTO ai_stats SELECT * FROM ai_stats_old; DROP TABLE ai_stats_old;",
+            )
+            .map_err(store_error)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;

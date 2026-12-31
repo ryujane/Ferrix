@@ -9,6 +9,7 @@ import type {
   AiRequest,
   AiScope,
   AiSession,
+  AiTarget,
   AiTool,
 } from "./contract";
 import { checkAttachments, context, id } from "./conversation";
@@ -42,9 +43,10 @@ type Task = {
   stopped?: boolean;
   cancellation?: Promise<void>;
   approved?: AiTool;
+  currentConnection?: (target: AiTarget) => boolean;
+  pendingTarget?: AiTarget;
   finished?: Promise<void>;
 };
-const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 40));
 
 export function createDispatch(host: Host) {
   const { client, targets, fail, get, update } = host;
@@ -53,7 +55,8 @@ export function createDispatch(host: Host) {
   const paused = new Set<string>();
   const task = (sid: string) => active().find((t) => t.job.sessionId === sid);
   const queue = (sid: string) => waiting().filter((j) => j.sessionId === sid);
-  const busy = (sid: string) => !!task(sid) || !!queue(sid).length;
+  const busy = (sid: string) =>
+    !!task(sid) || waiting().some((j) => j.sessionId === sid);
 
   function valid(s: AiSession, job: Job) {
     if (host.blocked(s)) return false;
@@ -65,7 +68,7 @@ export function createDispatch(host: Host) {
     if (
       job.command
         ? s.mode !== "agent"
-        : !job.summary && s.mode === "agent" && model.tools === "no"
+        : !job.summary && s.mode === "agent" && s.targets.length > 0 && model.tools === "no"
     ) {
       fail("tools");
       return false;
@@ -88,12 +91,10 @@ export function createDispatch(host: Host) {
     if (
       !job.summary &&
       s.mode === "agent" &&
-      (!s.targets.length ||
-        s.targets.some(
-          (t) =>
-            (!job.command || t.id === job.targetId) &&
-            !targets.lookup(s.id, t.id),
-        ))
+      s.targets.some(
+        (t) =>
+          (!job.command || t.id === job.targetId) && !targets.lookup(s.id, t.id),
+      )
     ) {
       fail("target");
       return false;
@@ -106,15 +107,57 @@ export function createDispatch(host: Host) {
     active.set([...active()]);
   }
 
+  async function bindTarget(t: Task, bindingId: string, target: AiTarget) {
+    const sid = t.job.sessionId;
+    const run = t.runId;
+    const session = get(sid);
+    if (!run || t.stopped || !session) return;
+    if (host.blocked(session)) {
+      void stop(sid);
+      return;
+    }
+    if (!t.currentConnection?.(target)) {
+      fail("target");
+      void stop(sid);
+      return;
+    }
+    // Keep the previous selection until the worker has verified the new handle.
+    t.pendingTarget = target;
+    await targets.bind(sid, target);
+    if (t.stopped || t.runId !== run) return;
+    if (!targets.bound(sid, target.id)) {
+      void stop(sid);
+      return;
+    }
+    try {
+      await client.targetBound(run, bindingId);
+    } catch (cause) {
+      if (!t.stopped && t.runId === run) {
+        fail("failed", cause);
+        void stop(sid);
+      }
+    }
+  }
+
   function consume(t: Task, m: AiMessage, event: AiEvent): AiMessage {
     switch (event.type) {
       case "delta":
         return { ...m, content: m.content + event.text };
-      case "reasoning":
-        return { ...m, reasoning: (m.reasoning ?? "") + event.text };
-      case "plan":
-        publish(t, { plan: t.view.plan + event.text });
-        break;
+      case "reasoning": {
+        if (!event.text) return m;
+        const reasoning = m.reasoning ?? "";
+        const contentOffset = m.content.length;
+        const toolCount = m.tools?.length ?? 0;
+        const last = m.reasoningPositions?.at(-1);
+        const next = { ...m, reasoning: reasoning + event.text };
+        if (last?.contentOffset !== contentOffset || last.toolCount !== toolCount) {
+          next.reasoningPositions = [
+            ...(m.reasoningPositions ?? []),
+            { contentOffset, reasoningOffset: reasoning.length, toolCount },
+          ];
+        }
+        return next;
+      }
       case "usage":
         return { ...m, usage: event.usage, cost: event.cost };
       case "tool": {
@@ -125,9 +168,31 @@ export function createDispatch(host: Host) {
           t.approved = undefined;
         const tools = [...(m.tools ?? [])];
         const index = tools.findIndex((tool) => tool.id === event.tool.id);
-        tools[index < 0 ? tools.length : index] = event.tool;
+        // Results may arrive out of order. Keep the first event's position.
+        const contentOffset = index < 0 ? m.content.length : tools[index].contentOffset;
+        tools[index < 0 ? tools.length : index] = { ...event.tool, contentOffset };
         return { ...m, tools };
       }
+      case "agentModeEnabled":
+        // Native cleared grants without cancelling this run. Mirror that change
+        // on the originating conversation even if another chat is selected.
+        void targets.revoke(t.job.sessionId, undefined, "local");
+        update(t.job.sessionId, { mode: "agent" });
+        break;
+      case "targetSwitched": {
+        const sid = t.job.sessionId;
+        const session = get(sid);
+        const next = t.pendingTarget;
+        if (!session || !next) break;
+        t.pendingTarget = undefined;
+        update(sid, { targets: [next] });
+        for (const old of session.targets) void targets.forget(sid, old.id);
+        break;
+      }
+      case "bindTarget":
+        void bindTarget(t, event.bindingId, event.target);
+        break;
+      case "agentMode":
       case "authorize":
       case "approve":
       case "budget":
@@ -163,12 +228,7 @@ export function createDispatch(host: Host) {
     visible: boolean,
   ) {
     const sid = request.sessionId;
-    publish(t, {
-      purpose: request.purpose,
-      startedAt: reply.createdAt,
-      plan: "",
-      event: undefined,
-    });
+    publish(t, { purpose: request.purpose, event: undefined });
     const show = (save: boolean) => {
       const s = get(sid);
       if (s && visible && s.messages.at(-1)?.id === reply.id)
@@ -176,19 +236,14 @@ export function createDispatch(host: Host) {
     };
     try {
       t.runId = await client.start(request);
-      let drainUntil = 0;
-      while (reply.status === "streaming") {
-        if (t.stopped) {
-          await cancel(t);
-          drainUntil ||= Date.now() + 5000;
-          if (Date.now() >= drainUntil) break;
-        }
-        const events = await client.poll(t.runId);
+      if (t.stopped) void cancel(t);
+      await client.listen(t.runId, (events) => {
         for (const event of events) {
-          // After stop the only relevant output is the final tool state or
-          // terminal event. A write may have reached Redis before cancellation.
+          // A write or confirmed mode switch may precede cancellation.
           if (
             t.stopped &&
+            event.type !== "agentModeEnabled" &&
+            event.type !== "targetSwitched" &&
             event.type !== "tool" &&
             event.type !== "error" &&
             event.type !== "done" &&
@@ -198,9 +253,8 @@ export function createDispatch(host: Host) {
           reply = consume(t, reply, event);
           if (reply.status !== "streaming") break;
         }
-        if (events.length) show(false);
-        if (reply.status === "streaming") await wait();
-      }
+        if (reply.status === "streaming") show(false);
+      });
     } catch (cause) {
       if (t.runId && !t.stopped) await cancel(t);
       if (!t.stopped)
@@ -209,8 +263,13 @@ export function createDispatch(host: Host) {
       if (t.cancellation) await t.cancellation;
       t.cancellation = undefined;
       t.runId = undefined;
+      t.currentConnection = undefined;
+      if (t.pendingTarget) {
+        void targets.forget(sid, t.pendingTarget.id);
+        t.pendingTarget = undefined;
+      }
       publish(t, { event: undefined });
-      void targets.revoke(sid, undefined, true);
+      void targets.revoke(sid, undefined, "once");
     }
     if (t.approved && reply.status !== "done") {
       reply = consume(t, reply, {
@@ -225,6 +284,18 @@ export function createDispatch(host: Host) {
     }
     if (t.stopped && reply.status !== "error")
       reply = { ...reply, status: "cancelled" };
+    if (reply.status !== "done" && reply.tools) {
+      // Stopping the run or failing one read also drops its in-flight peers.
+      reply = {
+        ...reply,
+        tools: reply.tools.map((tool) =>
+          tool.risk === "read" &&
+          (tool.status === "running" || tool.status === "pending")
+            ? { ...tool, status: "cancelled" }
+            : tool,
+        ),
+      };
+    }
     reply = { ...reply, durationMs: Math.max(0, Date.now() - reply.createdAt) };
     show(true);
     if (!visible && reply.status === "error") fail("failed");
@@ -235,12 +306,22 @@ export function createDispatch(host: Host) {
     const { job } = t;
     const command = purpose === "command";
     const visible = purpose === "chat" || command;
-    const agent = visible && s.mode === "agent";
+    const model = host.model(s);
+    const chatTools = purpose === "chat" && model?.tools !== "no";
+    const discovery = chatTools ? targets.discovery() : undefined;
+    t.currentConnection = discovery?.current;
+    const selected = command
+      ? s.targets.filter((target) => target.id === job.targetId)
+      : !chatTools
+        ? []
+        : s.mode === "agent"
+          ? s.targets
+          : s.targets.filter((target) => targets.bound(s.id, target.id));
     const origin = {
       providerId: s.providerId,
       model: s.model,
       providerName: host.provider(s)?.name,
-      modelName: host.model(s)?.name,
+      modelName: model?.name,
     };
     const reply: AiMessage = {
       id: id(),
@@ -275,10 +356,9 @@ export function createDispatch(host: Host) {
         providerId: s.providerId,
         model: s.model,
         purpose,
-        mode: agent ? "agent" : "ask",
-        targets: agent
-          ? s.targets.filter((target) => !command || target.id === job.targetId)
-          : [],
+        mode: visible ? s.mode : "ask",
+        targets: selected,
+        connections: discovery?.connections,
         command: command ? job.command : undefined,
         messages,
         summary: command ? undefined : s.summary,
@@ -317,7 +397,12 @@ export function createDispatch(host: Host) {
     let consumed = false;
     let success = false;
     try {
-      if (s.mode === "agent" && !job.summary) await targets.pending(s);
+      if (
+        !job.summary &&
+        (s.mode === "agent" || host.model(s)?.tools !== "no") &&
+        s.targets.some((target) => targets.lookup(sid, target.id)?.ready === false)
+      )
+        await targets.pending(s);
       if (t.stopped || !valid(s, job)) return;
       if (
         s.mode === "agent" &&
@@ -395,8 +480,6 @@ export function createDispatch(host: Host) {
         job,
         view: {
           purpose: job.command ? "command" : job.summary ? "summary" : "chat",
-          startedAt: Date.now(),
-          plan: "",
         },
       };
       active.set([...active(), t]);
@@ -445,7 +528,7 @@ export function createDispatch(host: Host) {
   async function decide(
     sid: string,
     requestId: string,
-    answer: AiScope | boolean | "resume",
+    answer: AiScope | boolean | "resume" | "agent",
   ) {
     const t = task(sid);
     const event = t?.view.event;
@@ -455,7 +538,18 @@ export function createDispatch(host: Host) {
     if (!session || host.blocked(session)) return;
     const run = t.runId;
     try {
-      if (event.type === "approve" && typeof answer === "boolean") {
+      if (
+        event.type === "agentMode" &&
+        session.mode === "ask" &&
+        (answer === "deny" || answer === "agent")
+      ) {
+        publish(t, { event: undefined });
+        await client.authorize(run, requestId, answer);
+      } else if (
+        event.type === "approve" &&
+        session.mode === "agent" &&
+        typeof answer === "boolean"
+      ) {
         publish(t, { event: undefined });
         if (answer && event.tool.risk !== "read") t.approved = event.tool;
         await client.approve(run, requestId, answer);
@@ -466,6 +560,7 @@ export function createDispatch(host: Host) {
         (event.type === "authorize" || event.type === "history") &&
         typeof answer === "string" &&
         answer !== "resume" &&
+        answer !== "agent" &&
         !(event.type === "history" && answer === "session")
       ) {
         publish(t, { event: undefined });

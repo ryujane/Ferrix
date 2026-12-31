@@ -48,7 +48,7 @@ export function History(props: { ai: AiState; back: () => void }) {
         <Scroll class="flex-1 min-h-0" contentClass="gap-2">
           {!groups().length && (
             <Text class="p-3 text-(--text-size-12) text-faint">
-              {p("noResults")}
+              {p(query().trim() ? "noResults" : "emptyHistory")}
             </Text>
           )}
           {groups().map(([group, items]) => (
@@ -88,7 +88,9 @@ export function History(props: { ai: AiState; back: () => void }) {
                               : "",
                           s.temporary ? p("ephemeral") : "",
                           s.model,
-                          p("count", { count: s.messages.length }),
+                          !s.messages.length && (s.draft.trim() || s.draftAttachments.length)
+                            ? p("draft")
+                            : p("count", { count: s.messages.length }),
                         ]
                           .filter(Boolean)
                           .join(" · ")}

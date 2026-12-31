@@ -11,7 +11,7 @@ import {
   type AiSession,
   type AiSnapshot,
 } from "./contract";
-import { conversation } from "./conversation";
+import { conversation, messageSections } from "./conversation";
 import { createAiState } from "./state";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
@@ -71,11 +71,16 @@ function provider(id: string): AiProvider {
 }
 
 // All requests stay inside this fixture, including title and summary generation.
-async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
+async function fixture(
+  sessions: AiSession[] = [],
+  delayLoad?: Promise<void>,
+  preferred = "one",
+) {
   const requests: AiRequest[] = [],
     writes: AiSession[] = [],
     cancelled: string[] = [];
   const decisions: unknown[][] = [];
+  const bindings: string[][] = [];
   const events: AiEvent[][] = [];
   const probes: string[] = [],
     deleted: string[] = [];
@@ -83,10 +88,11 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     providers: [provider("one"), provider("two")],
     sessions,
     stats: [{ providerId: "one", model: "a", requests: 1, period: "total" }],
+    usageTrend: [],
     preferences: {
       ...defaultAiPreferences,
-      providerId: "one",
-      model: "a",
+      providerId: preferred,
+      model: preferred ? "a" : "",
       autoTitle: false,
       historyDays: 7,
     },
@@ -95,6 +101,7 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     throw new Error("unexpected native call");
   };
   const client = {
+    cachedModels: unexpected,
     saveProvider: unexpected,
     resetStats: unexpected,
     importData: unexpected,
@@ -103,7 +110,7 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     readAttachment: unexpected,
     listModels: async ({ provider }) => {
       probes.push("list:" + provider.id);
-      return ["a"];
+      return [{ id: "a", contextWindow: 64000 }];
     },
     testProvider: async ({ provider }) => {
       probes.push("test:" + provider.id);
@@ -134,12 +141,25 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
       providers: snapshot.providers.filter((p) => p.id !== id),
     }),
     start: async (request) => String(requests.push(request) - 1),
-    poll: async (runId) => events[Number(runId)]?.splice(0) ?? [],
+    listen: async (runId, onEvents) => {
+      const index = Number(runId);
+      for (;;) {
+        while (!events[index]?.length) await tick();
+        const batch = events[index].splice(0);
+        onEvents(batch);
+        const last = batch.at(-1)?.type;
+        if (last === "done" || last === "cancelled" || last === "error") return;
+      }
+    },
     cancel: async (runId) => {
       cancelled.push(runId);
       events[Number(runId)] = [{ type: "cancelled" }];
     },
     bind: async () => {},
+    targetBound: async (runId, bindingId) => {
+      events[Number(runId)] = [{ type: "targetSwitched" }];
+      bindings.push([runId, bindingId]);
+    },
     unbind: async () => {},
     release: async () => {},
     revoke: async () => {},
@@ -178,6 +198,7 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
     cancelled,
     events,
     decisions,
+    bindings,
     probes,
     deleted,
     live,
@@ -188,6 +209,114 @@ async function fixture(sessions: AiSession[] = [], delayLoad?: Promise<void>) {
 }
 
 const done: AiEvent = { type: "done" };
+
+test("AI automatic model uses recent available history across providers even during loading", async () => {
+  const now = Date.now();
+  const older = conversation({ providerId: "one", model: "a" }, [], false);
+  older.updatedAt = now - 5000;
+  older.pinned = true;
+  const newer = conversation({ providerId: "removed", model: "a" }, [], false);
+  newer.messages = [
+    {
+      id: "reply",
+      role: "assistant",
+      content: "ok",
+      providerId: "two",
+      model: "a",
+      createdAt: now - 1000,
+    },
+  ];
+  const { ai, events, requests } = await fixture([older, newer], tick(), "");
+  expect(ai.loading()).toBe(true);
+  ai.ensure();
+  ai.setDraft("keep this prompt");
+  await until(() => !ai.loading());
+  expect(ai.current()?.providerId).toBe("two");
+  expect(ai.current()?.model).toBe("a");
+  expect(ai.current()?.draft).toBe("keep this prompt");
+  events.push([done]);
+  ai.send();
+  await until(() => !ai.running());
+  expect(requests[0].providerId).toBe("two");
+  expect(ai.create().providerId).toBe("two");
+  ai.select(newer.id);
+  expect(ai.current()?.providerId).toBe("removed");
+  expect(ai.model()).toBe(undefined);
+  await ai.shutdown();
+});
+
+test("AI automatic model starts with the first enabled choice and skips disabled entries", async () => {
+  const { ai } = await fixture([], undefined, "");
+  expect(ai.ensure().providerId).toBe("one");
+  const [first, second] = ai.providers();
+  first.models[0].enabled = false;
+  expect(ai.create().providerId).toBe("two");
+  second.enabled = false;
+  expect(ai.create().model).toBe("");
+  expect(ai.model()).toBe(undefined);
+  await ai.shutdown();
+});
+
+test("AI automatic model respects a valid starred override and skips a missing one", async () => {
+  const recent = conversation({ providerId: "two", model: "a" }, [], false);
+  recent.draft = "unfinished";
+  const { ai } = await fixture([recent]);
+  expect(ai.create().providerId).toBe("one");
+  ai.select(recent.id);
+  await ai.savePreferences({ ...ai.preferences(), providerId: "gone" });
+  expect(ai.create().providerId).toBe("two");
+  await ai.shutdown();
+});
+
+test("AI history excludes empty composers on open, new chat and clear", async () => {
+  const old = conversation(defaultAiPreferences, [], false);
+  const { ai, requests, writes, events } = await fixture([old]);
+  const initial = ai.ensure();
+  expect(ai.current()?.id).toBe(initial.id);
+  expect(ai.sessions()).toEqual([]);
+  ai.setModel("two", "a");
+  ai.setMode("agent");
+  ai.setDraft("  ");
+  await ai.shutdown();
+  expect(writes).toEqual([]);
+  expect(requests).toEqual([]);
+  const next = ai.create();
+  expect(ai.sessions()).toEqual([]);
+  events.push([done]);
+  ai.send("first question");
+  await until(() => !ai.running());
+  ai.create();
+  expect(ai.sessions().map((s) => s.id)).toEqual([next.id]);
+  await ai.clearHistory();
+  expect(ai.sessions()).toEqual([]);
+  expect(ai.current()?.messages).toEqual([]);
+  await ai.shutdown();
+});
+
+test("AI history keeps drafts and attachments until the last content is removed", async () => {
+  const { ai, writes, deleted } = await fixture();
+  const s = ai.ensure();
+  ai.setDraft("unfinished");
+  ai.create();
+  expect(ai.sessions("unfinished").map((item) => item.id)).toEqual([s.id]);
+  ai.select(s.id);
+  ai.setDraft("");
+  ai.attach({
+    id: "file",
+    kind: "text",
+    mimeType: "text/plain",
+    name: "x.txt",
+    data: "x",
+    size: 1,
+  });
+  await ai.shutdown();
+  expect(ai.sessions().map((item) => item.id)).toEqual([s.id]);
+  expect(writes.at(-1)?.draftAttachments[0].id).toBe("file");
+  ai.detach("file");
+  await ai.shutdown();
+  expect(ai.sessions()).toEqual([]);
+  expect(deleted).toEqual([s.id]);
+});
 
 test("AI quick actions and temporary Ask never persist or inherit workspace changes", async () => {
   const { ai, requests, writes, activeId, events } = await fixture();
@@ -202,7 +331,7 @@ test("AI quick actions and temporary Ask never persist or inherit workspace chan
   ai.send();
   await until(() => !ai.running());
   expect(requests[0].mode).toBe("ask");
-  expect(requests[0].targets).toEqual([]);
+  expect(requests[0].targets).toEqual(s.targets);
   expect(requests[0].temporary).toBe(true);
   expect(ai.totals().cost).toBe(undefined);
   ai.branch(ai.current()!.messages[1].id);
@@ -212,15 +341,216 @@ test("AI quick actions and temporary Ask never persist or inherit workspace chan
   expect(writes).toEqual([]);
 });
 
+test("AI Ask discovers online connections but only sends live bindings as targets", async () => {
+  const { ai, requests, events, live, activeId } = await fixture();
+  activeId.set(undefined);
+  ai.create();
+  events.push([done]);
+  ai.send("What is a TTL?");
+  await until(() => !ai.running());
+  expect(requests[0].targets).toEqual([]);
+  expect(requests[0].connections?.map((c) => c.name)).toEqual(["alpha", "beta"]);
+  ai.bind("alpha", 4);
+  ai.bind("beta", 0);
+  live.set([live()[1]]);
+  const targetId = ai.current()!.targets[1].id;
+  events[1] = [{ type: "authorize", requestId: "read", targetId }];
+  ai.send("Check memory");
+  await until(() => ai.pending() === 1);
+  expect(requests[1].targets.map((t) => t.connectionId)).toEqual(["beta"]);
+  ai.authorize("read", "session");
+  await until(() => ai.authorized(targetId));
+  events[1] = [done];
+  await until(() => !ai.running());
+  ai.setMode("agent");
+  expect(ai.authorized(targetId)).toBe(false);
+  ai.setMode("ask");
+  ai.model()!.tools = "no";
+  events[2] = [done];
+  ai.send("Explain that");
+  await until(() => !ai.running());
+  expect(requests[2].targets).toEqual([]);
+  expect(requests[2].connections).toBe(undefined);
+  await ai.shutdown();
+});
+
+test("AI Ask selects a live database without switching modes or granting reads", async () => {
+  const { ai, requests, activeId, events, decisions, bindings } = await fixture();
+  activeId.set(undefined);
+  ai.create();
+  const target = { id: "db", connectionId: "alpha", name: "alpha", generation: "1", database: 4 };
+  events[0] = [{ type: "bindTarget", bindingId: "bind", target }];
+  ai.send("Inspect alpha");
+  await until(() => ai.current()?.targets[0]?.id === target.id);
+  expect(requests[0].targets).toEqual([]);
+  expect(bindings).toEqual([["0", "bind"]]);
+  expect(ai.current()?.mode).toBe("ask");
+  expect(ai.authorized(target.id)).toBe(false);
+  events[0] = [{ type: "authorize", requestId: "read", targetId: target.id }];
+  await until(() => ai.pending() === 1);
+  ai.authorize("read", "once");
+  await until(() => ai.authorized(target.id));
+  events[0] = [done];
+  await until(() => !ai.running());
+  expect(decisions).toEqual([["0", "read", "once"]]);
+  expect(ai.authorized(target.id)).toBe(false);
+  expect(activeId()).toBe(undefined);
+  await ai.shutdown();
+});
+
+test("AI Agent selects an online connection automatically and requests read access separately", async () => {
+  const { ai, requests, events, decisions, activeId, live, bindings } = await fixture();
+  activeId.set(undefined);
+  const chat = ai.create();
+  events[0] = [{ type: "agentMode", requestId: "mode", reason: "Inspect beta" }];
+  ai.send("Inspect beta DB 3");
+  await until(() => ai.pending() === 1);
+  ai.enableAgent("mode");
+  const target = { id: "new", connectionId: "beta", name: "beta", generation: "1", database: 3 };
+  const bind = { type: "bindTarget", bindingId: "bind", target } as const;
+  ai.create();
+  events[0] = [{ type: "agentModeEnabled" }, bind];
+  await until(() => ai.sessions().some((s) => s.id === chat.id && s.targets[0]?.id === target.id));
+  expect(bindings).toEqual([["0", "bind"]]);
+  expect(ai.pending()).toBe(0);
+  expect(ai.current()?.targets).toEqual([]);
+  ai.select(chat.id);
+  events[0] = [{ type: "authorize", requestId: "read", targetId: target.id }];
+  await until(() => ai.pending() === 1);
+  expect(ai.current()?.targets).toEqual([target]);
+  expect(ai.bound(target.id)).toBe(true);
+  expect(ai.authorized(target.id)).toBe(false);
+  expect(ai.run()?.event?.type).toBe("authorize");
+  expect(decisions).toEqual([["0", "mode", "agent"]]);
+  expect(activeId()).toBe(undefined);
+  ai.authorize("read", "deny");
+  events[0] = [done];
+  await until(() => !ai.running());
+  ai.send("Switch to alpha");
+  await until(() => requests.length === 2);
+  live.set([connection("alpha", 4), live()[1]]);
+  events[1] = [{ ...bind, target: { ...target, id: "stale", connectionId: "alpha", name: "alpha" } }];
+  await until(() => !ai.running());
+  expect(ai.current()?.targets).toEqual([target]);
+  expect(bindings).toEqual([["0", "bind"]]);
+  expect(decisions.length).toBe(2);
+  ai.unbind(target.id);
+  live.set([]);
+  ai.model()!.tools = "no";
+  events[2] = [{ type: "delta", text: "Plain chat" }, done];
+  ai.send("What is a TTL?");
+  await until(() => !ai.running());
+  expect(ai.current()?.messages.at(-1)?.content).toBe("Plain chat");
+  expect(requests[2].connections).toBe(undefined);
+  await ai.shutdown();
+});
+
+test("AI publishes all received text while awaiting the rest of the response", async () => {
+  const { ai, client, writes } = await fixture();
+  let emit!: (events: AiEvent[]) => void;
+  client.listen = (_, onEvents) =>
+    new Promise<void>((resolve) => {
+      emit = (batch) => {
+        onEvents(batch);
+        if (batch.at(-1)?.type === "done") resolve();
+      };
+    });
+  ai.create();
+  ai.send("TTL?");
+  await until(() => !!emit);
+  const reply = () => ai.current()?.messages.at(-1);
+  emit([{ type: "delta", text: "剩余" }, { type: "delta", text: "时间" }]);
+  expect(reply()?.content).toBe("剩余时间");
+  expect(reply()?.status).toBe("streaming");
+  emit([{ type: "delta", text: "（秒）" }, done]);
+  await until(() => !ai.running());
+  expect(reply()?.content).toBe("剩余时间（秒）");
+  expect(reply()?.status).toBe("done");
+  await ai.shutdown();
+  expect(writes.at(-1)?.messages.at(-1)?.content).toBe("剩余时间（秒）");
+});
+
+test("AI keeps tool calls between text fragments in start order after saving", async () => {
+  const { ai, events, writes } = await fixture();
+  ai.create();
+  const read = { name: "redis_read", targetId: "db", status: "running" } as const;
+  const first = { ...read, id: "one", command: "TTL k" };
+  const second = { ...read, id: "two", command: "TYPE k" };
+  events[0] = [
+    { type: "delta", text: "检查𠮷" },
+    { type: "reasoning", text: "查" },
+    { type: "reasoning", text: "类型" },
+    { type: "tool", tool: first },
+    { type: "tool", tool: second },
+    { type: "tool", tool: { ...second, status: "done", result: "string" } },
+    { type: "reasoning", text: "等" },
+    { type: "tool", tool: { ...first, status: "done", result: "42" } },
+    { type: "reasoning", text: "待完成" },
+    { type: "delta", text: "再次查询" },
+    { type: "tool", tool: { ...read, id: "three", command: "GET k", status: "done" } },
+    { type: "delta", text: "结束" },
+    done,
+  ];
+  ai.send("check");
+  await until(() => !ai.running());
+  const order = (text: string) => text.match(/检查𠮷|TTL k|TYPE k|再次查询|GET k|结束/g);
+  const expected = ["检查𠮷", "TTL k", "TYPE k", "再次查询", "GET k", "结束"];
+  expect(order(ai.exportSession("md"))).toEqual(expected);
+  await ai.shutdown();
+  const saved = writes.at(-1)!;
+  const restored = await fixture([saved]);
+  restored.ai.select(saved.id);
+  expect(order(restored.ai.exportSession("md"))).toEqual(expected);
+  const reply = restored.ai.current()!.messages.at(-1)!;
+  expect(reply.content).toBe("检查𠮷再次查询结束");
+  const parts = messageSections(reply.tools, reply.reasoningPositions).flatMap((section) => [
+    section.reasoningStart === undefined ? "" : reply.reasoning?.slice(section.reasoningStart, section.reasoningEnd),
+    ...(section.tools ?? []).map((tool) => tool.command),
+    reply.content.slice(section.start, section.end),
+  ]);
+  expect(parts.filter(Boolean)).toEqual([
+    "检查𠮷", "查类型", "TTL k", "TYPE k", "等待完成", "再次查询", "GET k", "结束",
+  ]);
+  await restored.ai.shutdown();
+});
+
+test("AI stop preserves text received before cancellation", async () => {
+  const { ai, events } = await fixture();
+  ai.create();
+  const read = {
+    name: "redis_read",
+    command: "TTL demo",
+    risk: "read",
+    targetId: ai.current()!.targets[0].id,
+  } as const;
+  events[0] = [
+    { type: "delta", text: "first" },
+    { type: "tool", tool: { ...read, id: "one", status: "running" } },
+    { type: "tool", tool: { ...read, id: "two", status: "running" } },
+    { type: "tool", tool: { ...read, id: "two", status: "done", result: "42" } },
+  ];
+  ai.send("TTL?");
+  await until(() => !!ai.current()?.messages.at(-1)?.content);
+  ai.stop();
+  await until(() => !ai.running());
+  const reply = ai.current()?.messages.at(-1);
+  expect(reply?.content).toBe("first");
+  expect(reply?.status).toBe("cancelled");
+  expect(reply?.tools?.map((t) => t.status)).toEqual(["cancelled", "done"]);
+  expect(reply?.tools?.[1].result).toBe("42");
+  await ai.shutdown();
+});
+
 test("AI runs three sessions, edits waiting work and interrupts a stream only by explicit choice", async () => {
   const { ai, requests, events, cancelled } = await fixture();
-  const ids = [];
+  const ids: string[] = [];
   for (let i = 0; i < 4; i++) {
     ids.push(ai.create().id);
     ai.send(String(i));
   }
-  expect(requests.length).toBe(3);
+  await until(() => requests.length === 3);
   expect(ai.running()).toBe(3);
+  expect(ai.sessions().some((s) => s.id === ids[3])).toBe(true);
   ai.editQueued(ai.queue()[0].id, "edited");
   events[0] = [done];
   await until(() => requests.length === 4);
@@ -236,6 +566,36 @@ test("AI runs three sessions, edits waiting work and interrupts a stream only by
   expect(ai.run(ids[1])?.purpose).toBe("chat");
   await ai.shutdown();
   expect(ai.running()).toBe(0);
+});
+
+test("AI changes only the requesting chat after a confirmed Agent switch", async () => {
+  const { ai, requests, events, decisions, cancelled } = await fixture();
+  const s = ai.create();
+  const targetId = s.targets[0].id;
+  events[0] = [{ type: "authorize", requestId: "read", targetId }];
+  ai.send("Set a key");
+  await until(() => ai.pending() === 1);
+  ai.enableAgent("read");
+  ai.authorize("read", "session");
+  await until(() => ai.authorized(targetId));
+  events[0] = [{ type: "agentMode", requestId: "mode", reason: "Set a key" }];
+  await until(() => ai.pending() === 1);
+  ai.approve("mode", true);
+  ai.authorize("mode", "session");
+  ai.enableAgent("mode");
+  ai.enableAgent("mode");
+  expect(ai.current()?.mode).toBe("ask");
+  expect(decisions).toEqual([["0", "read", "session"], ["0", "mode", "agent"]]);
+  ai.create();
+  events[0] = [{ type: "agentModeEnabled" }, done];
+  await until(() => !ai.running());
+  expect(ai.current()?.mode).toBe("ask");
+  ai.select(s.id);
+  expect(ai.current()?.mode).toBe("agent");
+  expect(ai.authorized(targetId)).toBe(false);
+  expect(requests.length).toBe(1);
+  expect(cancelled).toEqual([]);
+  await ai.shutdown();
 });
 
 test("AI scopes authorization and approvals to the live session and the exact prompt", async () => {
@@ -292,6 +652,7 @@ test("AI lock invalidates the queue and ignores a late start", async () => {
     });
   ai.create();
   ai.send("in flight");
+  await until(() => !!resolve);
   ai.send("next");
   status.set({ ...status(), keepassUnlocked: false });
   await until(() => !ai.queue().length);
@@ -384,6 +745,7 @@ test("AI clear during initial load cannot revive persisted conversations", async
     finish = resolve;
   });
   const old = conversation(defaultAiPreferences, [], false);
+  old.draft = "saved draft";
   const { ai } = await fixture([old], delay);
   const cleared = ai.clearHistory();
   finish();
@@ -521,7 +883,7 @@ test("AI titles and manual summaries have no tools and a flushed draft can be ed
   await until(() => !ai.running());
   expect(requests.map((r) => r.purpose)).toEqual(["chat", "title", "summary"]);
   expect(
-    requests.slice(1).every((r) => r.mode === "ask" && r.targets.length === 0),
+    requests.slice(1).every((r) => r.mode === "ask" && r.targets.length === 0 && !r.connections),
   ).toBe(true);
   ai.rename(s.id, "chosen");
   ai.pin(s.id, true);
@@ -562,6 +924,7 @@ test("AI vault lock stops active work while history and a credential-free local 
   secured.hasApiKey = true;
   ai.create();
   ai.send("running");
+  await until(() => requests.length === 1);
   ai.send("queued");
   status.set({ ...status(), keepassUnlocked: false });
   await until(() => !ai.running());
@@ -577,7 +940,9 @@ test("AI vault lock stops active work while history and a credential-free local 
   ai.send();
   expect(ai.current()?.draft).toBe("leave in draft");
   expect(requests.length).toBe(1);
-  expect(await ai.listModels({ provider: local })).toEqual(["a"]);
+  expect(await ai.listModels({ provider: local })).toEqual([
+    { id: "a", contextWindow: 64000 },
+  ]);
   expect((await ai.testProvider({ provider: local }, "a")).message).toBe("ok");
   expect(probes).toEqual(["list:one", "test:one"]);
   ai.remove(saved.id);
@@ -629,17 +994,19 @@ test("AI blocks locked credentials for probes and sends by provider, including h
 });
 
 test("AI clear removes the current chat bindings without clearing all history", async () => {
-  const { ai, deleted } = await fixture();
-  const other = ai.create();
+  const other = conversation(defaultAiPreferences, [], false);
+  other.draft = "keep this draft";
+  const { ai, deleted } = await fixture([other]);
   const current = ai.create();
   ai.setMode("agent");
   ai.bind("beta", 2);
   ai.setDraft("discard");
+  await ai.shutdown();
   ai.clear();
   expect(ai.current()?.mode).toBe("ask");
   expect(ai.current()?.draft).toBe("");
   expect(ai.current()?.targets).toEqual([]);
-  expect(ai.sessions().some((s) => s.id === other.id)).toBe(true);
+  expect(ai.sessions().map((s) => s.id)).toEqual([other.id]);
   await ai.shutdown();
   expect(deleted).toEqual([current.id]);
 });

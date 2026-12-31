@@ -3,6 +3,7 @@ import type {
   AiProvider,
   AiSession,
 } from "../../data/ai/contract";
+import { modelUsage } from "../../data/ai/model-selection";
 
 export const commands = [
   "new",
@@ -78,31 +79,19 @@ export function modelGroups(
   const groups = providers
     .filter((p) => p.enabled)
     .map((p) => ({
+      id: p.id,
       name: p.name,
+      url: p.baseUrl,
       items: p.models
         .filter(
           (m) =>
             m.enabled &&
             [p.name, m.id, m.name].some((s) => s.toLowerCase().includes(query)),
         )
-        .map((model) => ({ providerId: p.id, provider: p.name, model })),
+        .map((model) => ({ providerId: p.id, model })),
     }))
     .filter((g) => g.items.length);
-  const used = new Map<string, Map<string, number>>();
-  function record(provider: string, model: string, time: number) {
-    const entries = used.get(provider) ?? new Map<string, number>();
-    entries.set(model, Math.max(time, entries.get(model) ?? 0));
-    used.set(provider, entries);
-  }
-  // Chat sorting includes pinned conversations. Consider earlier models in
-  // the same chat, keeping identical model IDs on different providers apart.
-  for (const session of sessions) {
-    record(session.providerId, session.model, session.updatedAt);
-    for (const message of session.messages) {
-      if (message.providerId && message.model)
-        record(message.providerId, message.model, message.createdAt);
-    }
-  }
+  const used = modelUsage(sessions);
   const recent = groups
     .flatMap((g) => g.items)
     .map((item) => ({

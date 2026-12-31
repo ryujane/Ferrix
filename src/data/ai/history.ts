@@ -1,5 +1,7 @@
 import { signal } from "nsh";
 import type { aiClient } from "./client";
+import { hasHistory } from "./conversation";
+import { defaultModel } from "./model-selection";
 import {
   defaultAiPreferences,
   type AiSession,
@@ -14,12 +16,17 @@ export function createHistory(
 ) {
   const providers = signal<AiSnapshot["providers"]>([]);
   const stats = signal<AiSnapshot["stats"]>([]);
+  const usageTrend = signal<AiSnapshot["usageTrend"]>([]);
   const preferences = signal(defaultAiPreferences);
   const sessions = signal<AiSession[]>([]);
   const loading = signal(true);
   const get = (sid: string) => sessions().find((s) => s.id === sid);
+  const initialModel = () =>
+    defaultModel(providers(), preferences(), sessions());
   const drafts = new Map<string, ReturnType<typeof setTimeout>>();
   const pending = new Map<string, AiSession>();
+  // Clearing the last draft must also remove its previously saved contents.
+  const persisted = new Set<string>();
   let cleared = false;
   let chain: Promise<unknown> = Promise.resolve();
 
@@ -32,22 +39,23 @@ export function createHistory(
         const snapshot = await action();
         if (snapshot) {
           stats.set(snapshot.stats);
+          usageTrend.set(snapshot.usageTrend);
           if (settings) {
             providers.set(snapshot.providers);
             preferences.set(snapshot.preferences);
-            // A newly configured default may fill an unconfigured conversation.
-            // An explicit selection survives deletion or disabling of its model.
-            sessions.set(
-              sessions().map((s) =>
-                !s.providerId && !s.messages.length
-                  ? {
-                      ...s,
-                      providerId: snapshot.preferences.providerId,
-                      model: snapshot.preferences.model,
-                    }
-                  : s,
-              ),
-            );
+            // Opening chat can precede loading the store or enabling the first model.
+            // Never reroute existing history or a manually selected provider.
+            const unassigned = (s: AiSession) =>
+              !s.providerId && !s.messages.length;
+            if (sessions().some(unassigned)) {
+              const choice = initialModel();
+              if (choice)
+                sessions.set(
+                  sessions().map((s) =>
+                    unassigned(s) ? { ...s, ...choice } : s,
+                  ),
+                );
+            }
           }
         }
         return true;
@@ -65,6 +73,13 @@ export function createHistory(
     drafts.delete(sid);
   }
 
+  async function erase(sid: string) {
+    if (!persisted.has(sid)) return;
+    const snapshot = await client.deleteSession(sid);
+    persisted.delete(sid);
+    return snapshot;
+  }
+
   function save(sid: string) {
     cancelDraft(sid);
     const session = get(sid);
@@ -77,7 +92,11 @@ export function createHistory(
       void write(async () => {
         const latest = pending.get(sid);
         pending.delete(sid);
-        if (latest && get(sid)) return client.saveSession(latest);
+        if (!latest || !get(sid)) return;
+        if (!hasHistory(latest)) return erase(sid);
+        const snapshot = await client.saveSession(latest);
+        persisted.add(sid);
+        return snapshot;
       });
   }
 
@@ -106,8 +125,7 @@ export function createHistory(
     pending.delete(sid);
     const session = get(sid);
     sessions.set(sessions().filter((s) => s.id !== sid));
-    if (session && !session.temporary)
-      void write(() => client.deleteSession(sid));
+    if (session && !session.temporary) void write(() => erase(sid));
   }
 
   function clear() {
@@ -115,7 +133,11 @@ export function createHistory(
     pending.clear();
     for (const sid of drafts.keys()) cancelDraft(sid);
     sessions.set([]);
-    return write(() => client.clearHistory());
+    return write(async () => {
+      const snapshot = await client.clearHistory();
+      persisted.clear();
+      return snapshot;
+    });
   }
 
   function load() {
@@ -123,7 +145,7 @@ export function createHistory(
       const snapshot = await client.load();
       if (cleared) return snapshot;
       const restored = snapshot.sessions
-        .filter((s) => !s.temporary && !get(s.id))
+        .filter((s) => !s.temporary && !get(s.id) && hasHistory(s))
         .map((s) => ({
           ...s,
           messages: s.messages.map((m) =>
@@ -132,6 +154,7 @@ export function createHistory(
               : m,
           ),
         }));
+      for (const s of restored) persisted.add(s.id);
       sessions.set([...sessions(), ...restored]);
       return snapshot;
     }, true).finally(() => loading.set(false));
@@ -143,7 +166,9 @@ export function createHistory(
     loading,
     providers,
     preferences,
+    initialModel,
     stats,
+    usageTrend,
     load,
     update,
     draft,

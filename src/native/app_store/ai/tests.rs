@@ -77,7 +77,7 @@ fn conversation() -> AiSession {
 
 fn save(db: &mut Connection, input: AiProviderInput, vault: &dyn Vault) -> Result<(), JsError> {
     let saved = providers::get(db, &input.provider.id)?;
-    providers::persist(db, saved, input, Some(vault))
+    providers::persist(db, saved, input, Some(vault), None)
 }
 
 fn read(db: &Connection) -> AiSnapshot {
@@ -107,7 +107,7 @@ fn v3_upgrades_without_touching_connection_credentials_or_revision() {
     let native = TestVault::default();
     let mut db = open_metadata(&path).unwrap();
     app_store::save(&mut db, document(), &native).unwrap();
-    db.execute_batch("DROP TABLE ai_providers; DROP TABLE ai_sessions; DROP TABLE ai_stats; DROP TABLE ai_preferences; PRAGMA user_version=3;").unwrap();
+    db.execute_batch("DROP TABLE ai_model_catalogs; DROP TABLE ai_providers; DROP TABLE ai_sessions; DROP TABLE ai_stats; DROP TABLE ai_preferences; PRAGMA user_version=3;").unwrap();
     drop(db);
     let mut db = open_metadata(&path).unwrap();
     assert_eq!(read(&db), AiSnapshot::default());
@@ -121,7 +121,93 @@ fn v3_upgrades_without_touching_connection_credentials_or_revision() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        4
+        app_store::SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn model_catalog_survives_v4_upgrade_reopen_and_model_edits_but_not_a_new_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let vault = TestVault::default();
+    let mut db = open_metadata(&path).unwrap();
+    let mut input = sample();
+    save(&mut db, input.clone(), &vault).unwrap();
+    db.execute_batch("DROP TABLE ai_model_catalogs; PRAGMA user_version=4;")
+        .unwrap();
+    drop(db);
+    let db = open_metadata(&path).unwrap();
+    let id = "provider-a";
+    let catalog = r#"[{"id":"available","contextWindow":922000,"tools":"yes","inputPrice":0.2}]"#;
+    let owner = providers::get(&db, id).unwrap().unwrap();
+    cache_models(&path, owner, catalog).unwrap();
+    drop(db);
+    let mut db = open_metadata(&path).unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), catalog);
+    assert_eq!(providers::cached_models(&db, "other").unwrap(), "[]");
+    assert!(!export(&db).unwrap().contains("available"));
+    assert!(!snapshot(&db).unwrap().contains("available"));
+    input.provider.models[0].enabled = false;
+    save(&mut db, input.clone(), &vault).unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), catalog);
+    let stale = providers::get(&db, id).unwrap().unwrap();
+    input.secret.as_mut().unwrap().api_key = Some("synthetic-next-key".into());
+    save(&mut db, input, &vault).unwrap();
+    cache_models(&path, stale, catalog).unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), "[]");
+    no_marker(&path, "synthetic-");
+}
+
+#[test]
+fn draft_catalog_is_atomic_and_replaced_by_empty_results_endpoint_changes_and_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let mut db = open_metadata(&path).unwrap();
+    let mut input = sample();
+    let id = "provider-a";
+    let catalog = r#"[{"id":"remote","reasoning":"yes","supportedEfforts":["high"]}]"#;
+    let vault = TestVault::default();
+    let leaked = r#"[{"id":"synthetic-api-key"}]"#;
+    assert!(providers::persist(&mut db, None, input.clone(), Some(&vault), Some(leaked)).is_err());
+    assert!(read(&db).providers.is_empty());
+    input.secret = None;
+    input.provider.auth = "none".into();
+    input.provider.headers.clear();
+    providers::save(&path, &mut db, input.clone(), Some(catalog)).unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), catalog);
+    let (_, owner) = resolve_input(&path, input.clone()).unwrap();
+    cache_models(&path, owner.unwrap(), "[]").unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), "[]");
+    providers::save(&path, &mut db, input.clone(), Some(catalog)).unwrap();
+    input.provider.base_url = "https://other.invalid/v1".into();
+    assert!(resolve_input(&path, input.clone()).unwrap().1.is_none());
+    providers::save(&path, &mut db, input.clone(), None).unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), "[]");
+    providers::save(&path, &mut db, input, Some(catalog)).unwrap();
+    providers::delete(&path, &mut db, id).unwrap();
+    assert_eq!(providers::cached_models(&db, id).unwrap(), "[]");
+}
+
+#[test]
+fn model_options_survive_storage_and_reject_invalid_prices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open_metadata(&dir.path().join("app.sqlite3")).unwrap();
+    let vault = TestVault::default();
+    let mut input = sample();
+    let model = &mut input.provider.models[0];
+    model.image_output = Some(true);
+    model.embedding = Some(true);
+    model.reasoning = "yes".into();
+    model.supported_efforts = vec!["low".into(), "high".into()];
+    model.cache_write_price = Some(0.25);
+    model.manual_fields = Some(vec![crate::native::ai::types::ModelField::CacheWritePrice]);
+    save(&mut db, input.clone(), &vault).unwrap();
+    assert_eq!(read(&db).providers[0].models, input.provider.models);
+    input.provider.models[0].cache_write_price = Some(-1.0);
+    assert!(save(&mut db, input, &vault).is_err());
+    assert_eq!(
+        read(&db).providers[0].models[0].cache_write_price,
+        Some(0.25)
     );
 }
 
@@ -150,7 +236,7 @@ fn only_vault_has_secrets_and_edit_copy_and_target_rules_apply_to_test_and_save(
     assert_eq!(reference(&db), original);
     let mut copy = input.clone();
     copy.provider.id = "copy".into();
-    providers::save(&path, &mut db, copy).unwrap();
+    providers::save(&path, &mut db, copy, None).unwrap();
     let copied = resolve_provider(&path, "copy").unwrap();
     assert!(copied.secret == AiSecret::default());
     assert!(
@@ -275,7 +361,7 @@ fn keepass_roundtrip_locked_reads_keyless_resolution_and_history_survive_delete(
     };
     local.provider.headers.clear();
     local.secret = None;
-    providers::save(&path, &mut db, local.clone()).unwrap();
+    providers::save(&path, &mut db, local.clone(), None).unwrap();
     assert!(resolve_input(&path, local).is_ok());
     assert!(resolve_provider(&path, "local").is_ok());
     assert_eq!(read(&db).sessions, vec![conversation()]);
@@ -331,6 +417,33 @@ fn temporary_never_replaces_history_and_retention_clears_attachments_and_summary
 }
 
 #[test]
+fn old_preferences_and_imports_keep_instructions_but_drop_global_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open_metadata(&dir.path().join("app.sqlite3")).unwrap();
+    let mut prefs = serde_json::to_value(AiPreferences::default()).unwrap();
+    prefs["instructions"] = "Keep answers short".into();
+    prefs["parameters"] = serde_json::json!({"temperature": 1.2, "stream": false});
+    db.execute(
+        "INSERT INTO ai_preferences VALUES(1,?1)",
+        [prefs.to_string()],
+    )
+    .unwrap();
+    let snapshot: serde_json::Value = parse(&snapshot(&db).unwrap()).unwrap();
+    assert_eq!(
+        snapshot["preferences"]["instructions"],
+        "Keep answers short"
+    );
+    assert!(snapshot["preferences"].get("parameters").is_none());
+
+    prefs["instructions"] = "Imported".into();
+    let file = serde_json::json!({"version": 1, "providers": [], "preferences": prefs});
+    import(&mut db, &file.to_string()).unwrap();
+    let exported: serde_json::Value = parse(&export(&db).unwrap()).unwrap();
+    assert_eq!(exported["preferences"]["instructions"], "Imported");
+    assert!(exported["preferences"].get("parameters").is_none());
+}
+
+#[test]
 fn import_is_atomic_disabled_remaps_defaults_and_does_not_import_retention_or_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.sqlite3");
@@ -378,6 +491,163 @@ fn import_is_atomic_disabled_remaps_defaults_and_does_not_import_retention_or_se
 }
 
 #[test]
+fn usage_upgrade_keeps_totals_and_reset_clears_trends_without_deleting_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let db = open_metadata(&path).unwrap();
+    save_session(&db, conversation()).unwrap();
+    db.execute_batch(
+        r#"DROP TABLE ai_usage_trend;
+           INSERT INTO ai_stats VALUES('p','m','total','',
+             '{"providerId":"p","model":"m","period":"total","requests":7}');
+           PRAGMA user_version=5;"#,
+    )
+    .unwrap();
+    drop(db);
+    let mut db = open_metadata(&path).unwrap();
+    let before = read(&db);
+    assert_eq!(before.stats[0].requests, 7);
+    assert!(before.usage_trend.is_empty());
+    for (period, bucket) in [
+        ("today", "2000-01-01 03"),
+        ("month", "2000-01-01"),
+        ("total", "2000-01"),
+    ] {
+        db.execute(
+            "INSERT INTO ai_usage_trend VALUES(?1,?2,?3)",
+            params![
+                period,
+                bucket,
+                serde_json::json!({
+                    "period": period, "bucket": bucket, "requests": 1, "messages": 1,
+                    "inputTokens": 2, "outputTokens": 1, "cacheTokens": 0,
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+    }
+    record_usage(
+        &path,
+        AiStats {
+            provider_id: "p".into(),
+            model: "m".into(),
+            requests: 1,
+            usage: Some(AiUsage {
+                input_tokens: 10,
+                cached_tokens: 4,
+                cache_write_tokens: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let updated = read(&db);
+    assert_eq!(updated.usage_trend.len(), 4);
+    assert_eq!(updated.usage_trend.last().unwrap().cache_tokens, Some(7));
+    assert!(updated.stats.iter().any(|s| s.requests == 8));
+    stats::reset(&mut db).unwrap();
+    let after = read(&db);
+    assert!(after.stats.is_empty() && after.usage_trend.is_empty());
+    assert_eq!(after.sessions, before.sessions);
+}
+
+#[test]
+fn usage_windows_include_today_across_year_boundaries_and_keep_models_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    let db = open_metadata(&path).unwrap();
+    db.execute_batch(
+        "DROP TABLE ai_stats;
+         CREATE TABLE ai_stats(provider_id TEXT,model TEXT,period TEXT,bucket TEXT,stats TEXT,
+            PRIMARY KEY(provider_id,model,period));
+         INSERT INTO ai_stats VALUES('p','m','today','2025-12-28',
+           '{\"providerId\":\"p\",\"model\":\"m\",\"period\":\"today\",\"requests\":2,\"cost\":0.5}');
+         PRAGMA user_version=6;",
+    )
+    .unwrap();
+    drop(db);
+    let db = open_metadata(&path).unwrap();
+    for (day, provider, requests) in [
+        ("2025-12-04", "p", 100), // 30 days ago
+        ("2025-12-05", "p", 8),
+        ("2025-12-27", "p", 4),
+        ("2026-01-03", "p", 1),
+        ("2026-01-03", "q", 16),
+        ("2026-01-04", "p", 200),
+    ] {
+        let entry = AiStats {
+            provider_id: provider.into(),
+            model: "m".into(),
+            period: "today".into(),
+            requests,
+            cost: Some(0.25),
+            usage: Some(AiUsage {
+                input_tokens: 42,
+                ..Default::default()
+            }),
+        };
+        db.execute(
+            "INSERT INTO ai_stats VALUES(?1,'m','today',?2,?3)",
+            params![provider, day, encode(&entry).unwrap()],
+        )
+        .unwrap();
+    }
+    let rows = stats::read(&db, "2026-01-03").unwrap();
+    let get = |provider: &str, period: &str| {
+        rows.iter()
+            .find(|r| r.provider_id == provider && r.period == period)
+            .unwrap()
+    };
+    assert_eq!(get("p", "today").requests, 1);
+    assert_eq!(get("p", "last7").requests, 3);
+    assert_eq!(get("p", "last7").cost, Some(0.75));
+    assert_eq!(get("p", "last30").requests, 15);
+    assert_eq!(get("p", "last30").cost, Some(1.25));
+    assert!(get("p", "last30").usage.is_none());
+    assert_eq!(get("q", "last30").requests, 16);
+    assert_eq!(get("q", "last7").usage.as_ref().unwrap().input_tokens, 42);
+}
+
+#[test]
+fn usage_daily_trends_span_leap_day_and_keep_the_first_of_a_long_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_metadata(&dir.path().join("app.sqlite3")).unwrap();
+    for day in ["2024-02-01", "2024-02-02", "2024-02-29", "2024-03-01"] {
+        db.execute(
+            "INSERT INTO ai_usage_trend VALUES('month',?1,?2)",
+            params![
+                day,
+                serde_json::json!({
+                    "period": "month", "bucket": day, "requests": 1, "messages": 1,
+                    "inputTokens": 2, "outputTokens": 1, "cacheTokens": 0,
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let trend = stats::trend(&db, "2024-03-02").unwrap();
+    assert_eq!(
+        trend
+            .iter()
+            .map(|p| (p.period.as_str(), p.days_ago))
+            .collect::<Vec<_>>(),
+        [
+            ("last30", Some(29)),
+            ("last30", Some(2)),
+            ("month", Some(1)),
+        ]
+    );
+    let march = stats::trend(&db, "2024-03-31").unwrap();
+    assert_eq!(march.len(), 1);
+    assert_eq!(march[0].days_ago, Some(30));
+    assert_eq!(march[0].period, "month");
+}
+
+#[test]
 fn usage_rolls_over_by_local_period_and_preserves_missing_vs_zero() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.sqlite3");
@@ -394,10 +664,18 @@ fn usage_rolls_over_by_local_period_and_preserves_missing_vs_zero() {
             ..Default::default()
         }),
     };
-    record_usage(&path, delta.clone()).unwrap();
-    record_usage(&path, delta.clone()).unwrap();
+    record_usage(&path, delta.clone(), true).unwrap();
+    record_usage(&path, delta.clone(), false).unwrap();
+    let trend = read(&db).usage_trend;
+    assert_eq!(trend.len(), 3);
+    for point in trend {
+        assert_eq!((point.messages, point.requests), (1, 2));
+        assert_eq!(point.input_tokens, Some(20));
+        assert_eq!(point.output_tokens, Some(0));
+        assert_eq!(point.cache_tokens, Some(8));
+    }
     let stats = read(&db).stats;
-    assert_eq!(stats.len(), 3);
+    assert_eq!(stats.len(), 5);
     for entry in stats {
         assert_eq!(entry.cost, Some(0.0));
         assert_eq!(entry.requests, 2);
@@ -411,9 +689,15 @@ fn usage_rolls_over_by_local_period_and_preserves_missing_vs_zero() {
     assert_eq!(read(&db).stats.len(), 1);
     delta.cost = None;
     delta.usage = None;
-    record_usage(&path, delta).unwrap();
+    record_usage(&path, delta, true).unwrap();
+    for point in read(&db).usage_trend {
+        assert_eq!(point.messages, 2);
+        assert_eq!(point.input_tokens, None);
+        assert_eq!(point.output_tokens, None);
+        assert_eq!(point.cache_tokens, None);
+    }
     let stats = read(&db).stats;
-    assert_eq!(stats.len(), 3);
+    assert_eq!(stats.len(), 5);
     for entry in stats {
         assert!(entry.cost.is_none() && entry.usage.is_none());
         assert_eq!(entry.requests, if entry.period == "total" { 3 } else { 1 });
@@ -474,8 +758,8 @@ fn endpoint_cannot_contain_current_or_replaced_credentials() {
     }
 }
 
-#[test]
-fn lock_stops_pending_ai_work_before_waiting_for_storage() {
+#[tokio::test]
+async fn lock_stops_pending_ai_work_before_waiting_for_storage() {
     use crate::native::{CredentialSettings, ai::engine::AiChat};
     use std::time::{Duration, Instant};
 
@@ -510,17 +794,16 @@ fn lock_stops_pending_ai_work_before_waiting_for_storage() {
     let run = AiChat::start(encode(&request).unwrap(), sys.clone()).unwrap();
     let _lock_task = CredentialSettings::lock(sys).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let events = AiChat::poll(run.clone()).unwrap();
-        if events.contains(r#""type":"cancelled""#) {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "AI cancellation waited on app.lock"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut cancelled = false;
+    let listener = crate::native::ai::engine::deliver_events(&run, async |events| {
+        cancelled |= events.contains(r#""type":"cancelled""#);
+        Ok(())
+    });
+    tokio::time::timeout(Duration::from_secs(5), listener)
+        .await
+        .expect("AI cancellation waited on app.lock")
+        .unwrap();
+    assert!(cancelled);
     assert!(keepass_vault::is_unlocked(dir.path()));
     drop(busy);
     while keepass_vault::is_unlocked(dir.path()) {
@@ -555,6 +838,7 @@ fn locked_history_is_readable_and_deletable_without_affecting_stats_or_providers
             requests: 1,
             ..Default::default()
         },
+        true,
     )
     .unwrap();
     // Even an unavailable KDBX file cannot block metadata or history operations.
@@ -568,7 +852,7 @@ fn locked_history_is_readable_and_deletable_without_affecting_stats_or_providers
             .iter()
             .any(|s| s.title.contains("searchable"))
     );
-    assert_eq!(before.stats.len(), 3);
+    assert_eq!(before.stats.len(), 5);
     assert!(before.providers[0].has_api_key);
     delete_history(&db, Some("chat")).unwrap();
     assert_eq!(read(&db).sessions, vec![pinned]);
@@ -577,6 +861,7 @@ fn locked_history_is_readable_and_deletable_without_affecting_stats_or_providers
     let after = read(&open_metadata(&path).unwrap());
     assert!(after.sessions.is_empty());
     assert_eq!(after.stats, before.stats);
+    assert_eq!(after.usage_trend, before.usage_trend);
     assert_eq!(after.providers, before.providers);
     for marker in ["searchable-title", "saved-summary", "saved-attachment"] {
         no_marker(&path, marker);
@@ -604,7 +889,7 @@ async fn locked_requests_block_each_secret_kind_but_allow_keyless_loopback() {
         ..Default::default()
     };
     local.secret = None;
-    providers::save(&path, &mut db, local.clone()).unwrap();
+    providers::save(&path, &mut db, local.clone(), None).unwrap();
     for kind in ["api", "header", "proxy"] {
         let mut input = local.clone();
         input.provider.id = kind.into();
@@ -658,7 +943,8 @@ async fn locked_requests_block_each_secret_kind_but_allow_keyless_loopback() {
     );
     let keyless = resolve_provider(&path, "keyless").unwrap();
     assert!(keyless.secret == AiSecret::default());
-    let preview = resolve_input(&path, local).unwrap();
+    let (preview, owner) = resolve_input(&path, local).unwrap();
+    assert!(owner.is_some());
     let serve = async {
         let mut stream = BufReader::new(listener.accept().await.unwrap().0);
         loop {
@@ -679,7 +965,14 @@ async fn locked_requests_block_each_secret_kind_but_allow_keyless_loopback() {
     })
     .await
     .unwrap();
-    assert_eq!(models.unwrap(), ["local-model"]);
+    assert_eq!(
+        models
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>(),
+        ["local-model"]
+    );
 }
 
 #[test]
@@ -694,7 +987,7 @@ fn rejected_short_keys_never_reach_sqlite_keepass_copies_or_exports() {
     let mut initial = sample();
     initial.provider.base_url = "http://127.0.0.1:8123/v1".into();
     initial.secret.as_mut().unwrap().api_key = Some("qaX731".into());
-    providers::save(&path, &mut db, initial.clone()).unwrap();
+    providers::save(&path, &mut db, initial.clone(), None).unwrap();
     let before = read(&db);
     let original = reference(&db);
     let file = keepass_vault::path(dir.path());
@@ -711,7 +1004,9 @@ fn rejected_short_keys_never_reach_sqlite_keepass_copies_or_exports() {
         edit.provider.base_url = format!("http://127.0.0.1:8123/{segment}/v1");
         edit.secret.as_mut().unwrap().api_key = Some("qaZ298".into());
         assert_eq!(
-            providers::save(&path, &mut db, edit).unwrap_err().code(),
+            providers::save(&path, &mut db, edit, None)
+                .unwrap_err()
+                .code(),
             Some("AI_INVALID_PROVIDER")
         );
         assert_eq!(read(&db), before);
@@ -739,6 +1034,7 @@ fn rejected_short_keys_never_reach_sqlite_keepass_copies_or_exports() {
             provider: copy,
             secret: None,
         },
+        None,
     )
     .unwrap();
     let public = export(&db).unwrap();

@@ -146,10 +146,12 @@ from the working directory or fall back to an in-memory database. Missing datadi
 or write failures are visible in the Hub and require a successful reload before
 editing. Development hosts and packaged apps may supply different datadirs.
 
-Schema version 4 retains `connections`, `connection_groups`, `tags`,
+Schema version 7 retains `connections`, `connection_groups`, `tags`,
 `connection_tags`, `store_meta`, `credential_gc`, `credential_meta` and
-`credential_settings`. It adds `ai_providers`, `ai_preferences`, `ai_sessions`
-and `ai_stats`. Like connections, AI providers use opaque credential references
+`credential_settings`. The assistant uses `ai_providers`, `ai_preferences`,
+`ai_sessions` and `ai_model_catalogs` for settings, chats and cached model
+lists. `ai_stats` and `ai_usage_trend` store usage by model and time period.
+Like connections, AI providers use opaque credential references
 to the [shared vault](CREDENTIALS.md#ai-provider-credentials).
 
 Configuration JSON stores mode-specific endpoints, usernames, public TLS certificates,

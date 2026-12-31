@@ -12,6 +12,7 @@ import { createPreferences } from "./data/preferences";
 import { createAppUpdates } from "./data/app-updates";
 import { createWorkspaceHistory } from "./data/workspace-history";
 import { SettingsPage, type SettingsTarget } from "./pages/settings/settings-page";
+import { AiSettingsDialog } from "./pages/settings/ai-settings";
 import { HelpPage } from "./pages/help/help-page";
 import { createCredentialSettings } from "./data/credential-settings";
 import { createConnectionHub } from "./data/connections/connection-state";
@@ -50,6 +51,7 @@ function Application() {
   const monitoringVisited = signal(false);
   const keyTarget = signal<WorkspaceKeyTarget>();
   const settingsTarget = signal<SettingsTarget>();
+  const chatSettings = signal(false);
   const dock = createAiDock(
     () => preferences.value().aiShortcuts.toggle,
     () => toast.error(t("ai.shell.widthError")),
@@ -304,6 +306,7 @@ function Application() {
             shortcuts={preferences.value().aiShortcuts}
             onClose={dock.close}
             onSettings={() => openSettings("ai")}
+            onChatSettings={() => chatSettings.set(true)}
             onUnlock={() => openSettings("credentials")}
             onOpenKey={context.onOpenKey}
             onInsertCommand={context.onInsertCommand}
@@ -311,6 +314,13 @@ function Application() {
           />
         </AiDock>
       </View>
+      <If when={chatSettings()}>
+        <AiSettingsDialog
+          ai={ai}
+          onClose={() => chatSettings.set(false)}
+          onUnlock={() => openSettings("credentials")}
+        />
+      </If>
       <If when={updates.promptOpen() && !quitConfirm()}>
         <UpdatePrompt updates={updates} />
       </If>
