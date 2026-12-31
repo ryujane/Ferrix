@@ -1,4 +1,4 @@
-import { mount, signal, Text, View, type PickerModule } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Button, Input } from "nsh/base";
 import { ToastProvider } from "../../../components/toast";
@@ -16,17 +16,6 @@ import {
 } from "../attachments";
 import { AiMessages } from "../messages";
 
-// NSH 0.9 only honors app.onPick headless. Supply just the system dialog's
-// result so both hosts exercise the same import, validation and preview.
-const picker: Pick<PickerModule, "pickFiles"> = {
-  async pickFiles() {
-    const file = new File(["key,value"], "sample.csv", { type: "text/csv" });
-    return [
-      { file, name: file.name, type: file.type, size: file.size, status: "read" },
-    ];
-  },
-};
-
 function Fixture() {
   setLocale("en");
   const target: AiTarget = {
@@ -42,7 +31,7 @@ function Fixture() {
     createdAt: 1,
     status: "done",
     content:
-      "## Example\n\n|A|B|\n|-|-|\n|1|2|\n\n```redis\nGET demo\n```\n\n![alt](https://example.invalid/image.png)",
+      "## Example\n\n|A|B|\n|-|-|\n|1|2|\n\n```redis\nSET demo 42\n```\n\n![alt](https://example.invalid/image.png)",
     tools: [
       {
         id: "t",
@@ -133,9 +122,7 @@ function Fixture() {
   const ai = {
     current: () => ({
       id: "chat",
-      mode: run()?.event?.type === "authorize" || run()?.event?.type === "agentMode"
-        ? "ask"
-        : "agent",
+      mode: run()?.event?.type === "agentMode" ? "ask" : "agent",
       providerId: "Example",
       model: "fixture",
       targets: run()?.event?.type === "agentMode" ? [] : [target],
@@ -167,7 +154,7 @@ function Fixture() {
             id: "review",
             targetId: id,
             command: text,
-            risk: "unknown",
+            risk: "write",
             status: "pending",
             name: "redis",
             before: '{"pttlMs":42}',
@@ -216,12 +203,6 @@ function Fixture() {
           <Button testID="add" onPress={() => void addAttachment(ai)}>
             <Text>Add</Text>
           </Button>
-          <Button
-            testID="add-fixture"
-            onPress={() => void addAttachment(ai, picker)}
-          >
-            <Text>Add fixture</Text>
-          </Button>
         </View>
         <Button testID="unbind" onPress={() => bound.set(false)}>
           <Text>Unbind</Text>
@@ -269,29 +250,6 @@ function Fixture() {
             }
           >
             <Text>History</Text>
-          </Button>
-          <Button
-            testID="authorize"
-            onPress={() => {
-              messages.set([{
-                ...reply,
-                content: "",
-                tools: [{
-                  id: "selected", name: "switch_connection", targetId: "", command: "",
-                  status: "done", result: "Demo · DB 2",
-                }],
-              }]);
-              run.set({
-                purpose: "chat",
-                event: {
-                  type: "authorize",
-                  targetId: target.id,
-                  requestId: "read",
-                },
-              });
-            }}
-          >
-            <Text>Read</Text>
           </Button>
         </View>
         <Text>{output()}</Text>

@@ -151,54 +151,28 @@ fn forbidden() -> JsError {
     )
 }
 
-const READ_DECLINED: &str = "The user denied Redis access. The command did not run. Do not request access to this database again this turn. Continue with available information.";
 const WRITE_DECLINED: &str = "The user declined the proposed command. It did not run. Do not propose further writes to this database this turn. Continue with available information.";
-
-#[derive(Default)]
-pub(super) struct Denials {
-    reads: Vec<AgentSession>,
-    writes: Vec<AgentSession>,
-}
-
-impl Denials {
-    pub fn read_blocked(&self, session: &AgentSession) -> bool {
-        self.reads.iter().any(|s| s.same_database(session))
-    }
-}
 
 pub(super) struct Agent<'a> {
     pub run: &'a Run,
     pub targets: Targets,
     pub redactor: Redactor,
     pub budget: Budget,
-    pub denials: Denials,
+    pub denials: Vec<AgentSession>,
 }
 
 impl Agent<'_> {
-    fn target(&self, id: &str) -> Result<&AgentSession, JsError> {
+    pub(super) fn target(&self, id: &str) -> Result<&AgentSession, JsError> {
         self.run.check()?;
         self.targets
             .get(id)
-            .map(|target| &target.session)
             .filter(|h| !h.is_closed())
             .ok_or_else(unbound)
     }
 
     fn write_blocked(&self, id: &str) -> Result<bool, JsError> {
         let session = self.target(id)?;
-        Ok(self.denials.writes.iter().any(|s| s.same_database(session)))
-    }
-
-    pub async fn authorize(&mut self, id: &str) -> Result<bool, JsError> {
-        let target = self.targets.get_mut(id).ok_or_else(unbound)?;
-        if self.denials.read_blocked(&target.session) {
-            return Ok(false);
-        }
-        let allowed = target.authorize(self.run, id).await?;
-        if !allowed {
-            self.denials.reads.push(target.session.clone());
-        }
-        Ok(allowed)
+        Ok(self.denials.iter().any(|s| s.same_database(session)))
     }
 
     pub async fn manual(&mut self, target: &str, argv: &[String]) -> Result<(), JsError> {
@@ -278,8 +252,7 @@ impl Agent<'_> {
                 "connection": format!("connection-{}", index + 1),
                 "connectionName": name,
                 "database": target.database,
-                "targetId": alias,
-                "readAuthorized": self.targets[&target.id].authorized() && !self.denials.read_blocked(&self.targets[&target.id].session)
+                "targetId": alias
             }));
         }
         for (index, c) in request.connections.iter().enumerate() {
@@ -355,7 +328,7 @@ impl Agent<'_> {
         self.run.emit(AiEvent::TargetSwitched);
         let mut result = json!({
             "changed":true, "connection":connection, "database":database,
-            "targetId":alias, "readAuthorized":false, "previousTargetsRemoved":true
+            "targetId":alias, "previousTargetsRemoved":true
         })
         .to_string();
         let truncated = self.budget.account(self.run, &mut result).await?;
@@ -387,9 +360,6 @@ impl Agent<'_> {
             .await?;
         let accepted = answer == Answer::EnableAgent;
         if accepted {
-            for target in self.targets.values_mut() {
-                target.clear_grants();
-            }
             request.mode = "agent".into();
             run.emit(AiEvent::AgentModeEnabled);
         }
@@ -436,17 +406,12 @@ impl Agent<'_> {
         Ok(results)
     }
 
-    async fn declined(
-        &mut self,
-        cmd: &mut Command,
-        manual: bool,
-        detail: &str,
-    ) -> Result<ToolResult, JsError> {
+    async fn declined(&mut self, cmd: &mut Command, manual: bool) -> Result<ToolResult, JsError> {
         cmd.emit(self.run, "denied");
         if manual {
-            return Err(error("AI_ACCESS_DENIED", detail));
+            return Err(error("AI_ACCESS_DENIED", WRITE_DECLINED));
         }
-        self.failure("AI_ACCESS_DENIED", detail).await
+        self.failure("AI_ACCESS_DENIED", WRITE_DECLINED).await
     }
 
     async fn command_failure(
@@ -481,9 +446,7 @@ impl Agent<'_> {
         let mut pending = steps.into_iter().enumerate().peekable();
         let mut reads = FuturesUnordered::new();
         loop {
-            // Gather initial grants before polling any reads. When refilling,
-            // drain active work before asking for a new grant or call budget.
-            let starting = reads.is_empty();
+            // Drain active reads before a write or a budget prompt.
             while !failed && reads.len() < PARALLEL_READS {
                 let Some((_, next)) = pending.peek() else {
                     break;
@@ -493,7 +456,6 @@ impl Agent<'_> {
                     if !cmd.read
                         || self.budget.available() == 0
                         || self.budget.remaining().is_zero()
-                        || (!starting && !self.targets[&cmd.tool.target_id].authorized())
                     {
                         break;
                     }
@@ -508,22 +470,15 @@ impl Agent<'_> {
                     }
                 };
                 self.budget.reserve(run).await?;
-                let id = &cmd.tool.target_id;
-                if !cmd.read && !self.denials.writes.is_empty() && self.write_blocked(id)? {
-                    results[index] = self.declined(&mut cmd, manual, WRITE_DECLINED).await?;
-                    failed = true;
-                    break;
-                }
-                if !self.authorize(id).await? {
-                    results[index] = self.declined(&mut cmd, manual, READ_DECLINED).await?;
+                if !cmd.read
+                    && !self.denials.is_empty()
+                    && self.write_blocked(&cmd.tool.target_id)?
+                {
+                    results[index] = self.declined(&mut cmd, manual).await?;
                     failed = true;
                     break;
                 }
                 cmd.emit(run, "pending");
-                if manual && cmd.read && !cmd.approve(run).await? {
-                    cmd.emit(run, "denied");
-                    return Err(error("AI_ACCESS_DENIED", "Command declined"));
-                }
                 self.budget.checkpoint(run).await?;
                 if !cmd.read {
                     results[index] = self.write(&mut cmd, manual).await?;
@@ -589,10 +544,8 @@ impl Agent<'_> {
         // target, argv or WATCH state, nor reuse the prepared command.
         if !cmd.approve(run).await? {
             drop(prepared);
-            self.denials
-                .writes
-                .push(self.targets[&cmd.tool.target_id].session.clone());
-            return self.declined(cmd, manual, WRITE_DECLINED).await;
+            self.denials.push(self.targets[&cmd.tool.target_id].clone());
+            return self.declined(cmd, manual).await;
         }
         self.budget.checkpoint(run).await?;
         self.target(&cmd.tool.target_id)?;

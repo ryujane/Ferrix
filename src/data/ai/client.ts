@@ -91,9 +91,6 @@ export const aiClient = {
   async release(sessionId: string) {
     await AiChat.release(sessionId);
   },
-  async revoke(sessionId: string, targetId: string) {
-    await AiChat.revoke(sessionId, targetId);
-  },
   async start(request: AiRequest): Promise<string> {
     return AiChat.start(JSON.stringify(request));
   },

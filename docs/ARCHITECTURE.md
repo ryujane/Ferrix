@@ -334,12 +334,13 @@ or providers.
 - `AiChat` in `ai/engine.rs` owns active runs. The client listens for events by run ID
   and answers pending prompts by request ID. A stored target identifies a
   connection and database. Only a live binding to a native Redis Session can
-  give a run access to that target. Grants and approvals stay in memory.
+  give a run access to that target. Reads run directly. Write approvals are
+  single-use and stay in memory.
   Keep model-facing aliases local to the run. Resolve them to native bindings
   for tool calls and use the actual targets for local approval cards.
 - Register runs before resolving credentials. The storage layer can cancel
   runs and provider probes under `app.lock`. Do not enter storage while holding
-  the engine registry lock. Changing a provider invalidates its grants.
+  the engine registry lock. Changing a provider cancels its active requests.
   Locking the vault cancels active requests and drops all live bindings.
 - `ai/transport.rs` handles model HTTP requests and protocol-specific streaming.
   `ai/policy.rs` handles command classification and redaction. Treat model
@@ -353,10 +354,10 @@ or providers.
   start. Only selected databases have DB numbers and command aliases. Native
   connection and target IDs stay local. Both modes call `switch_connection` alone.
   The chat automatically binds the original live handle. Native verification
-  replaces the chat’s targets with one fresh alias and no grants.
+  replaces the chat’s targets with one fresh alias for the selected database.
   Retired aliases cannot address the replacement.
-  `request_agent_mode` runs alone in Ask. A single-use confirmation clears read
-  grants, updates the originating chat and enables Agent tools on the next model
+  `request_agent_mode` runs alone in Ask. A single-use confirmation updates
+  the originating chat and enables Agent tools on the next model
   request. A refusal keeps Ask and disables further requests for this turn.
   Each Redis tool builds one tokenized operation. The native classifier
   must agree with the tool's access level before the engine schedules the batch.
@@ -370,7 +371,7 @@ or providers.
   call order. Writes wait for earlier reads and block later calls until complete.
   A prepared write holds its connection through approval.
   A code block execution request uses the same policy and a single bound
-  target. It skips the model call and requires approval even for a read.
+  target. It skips the model call and runs recognized reads directly.
 
 ## Rust and TSX responsibilities
 
@@ -432,12 +433,11 @@ UI/platform ordering.
 - `nsh test --target macos` runs the UI tests in the AppKit host using native
   platform input. Headless results alone do not verify macOS window behavior.
 - Exercise AI with a disposable datadir, a loopback model fixture and isolated
-  Redis instances. In Ask, verify that authorized reads return results and
+  Redis instances. In Ask, verify that reads return results without prompts and
   writes and unknown commands never reach Redis. Inspect the initial model
   request for aliases only. After `list_sessions`, verify that online names
   appear, DB numbers are limited to selected targets and native IDs stay private.
-  Grant one target and deny another.
-  Verify that only the approved target is read. Check that a write
+  Check that each read reaches its selected database. Verify that a write
   approval cannot be reused, an unknown command needs its own prompt and
   `FLUSHDB` never reaches Redis. Drop a write reply and count executions.
 - Save distinct synthetic markers in regular and temporary chats and restart.

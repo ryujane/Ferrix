@@ -2,7 +2,7 @@ use super::{HostKey, error, key_invalid};
 use nsh_core::prelude::JsError;
 use ring::{rand::SystemRandom, signature};
 use rsa::{
-    BoxedUint, RsaPrivateKey,
+    BoxedUint, PrivateKey as RsaPrivateKey,
     pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey},
     pkcs8::DecodePrivateKey,
     traits::PublicKeyParts,

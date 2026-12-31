@@ -162,7 +162,7 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
     ai.run()?.event?.requestId === id &&
     !ai.locked();
   const tool = event.type === "approve" ? event.tool : undefined;
-  const targetId = event.type === "authorize" ? event.targetId : tool?.targetId;
+  const targetId = tool?.targetId;
   const target = targetId && ai.target(targetId);
   const providerId =
     event.type === "history" ? event.providerId : ai.current()?.providerId;
@@ -170,11 +170,11 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
   const valid = () =>
     live() &&
     !!target &&
-    (event.type === "authorize" || ai.current()?.mode === "agent") &&
+    ai.current()?.mode === "agent" &&
     ai.bound(target.id) &&
     ai.target(target.id)?.generation === target.generation;
   const canSwitch = () => live() && ai.current()?.mode === "ask";
-  const unknown = tool && tool.risk !== "read" && tool.risk !== "write";
+  const unknown = tool?.risk !== "write";
   function deny() {
     if (!live()) return;
     if (event.type === "budget") ai.stop(session);
@@ -221,9 +221,6 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
           {m("modeScope")}
         </Text>
       </If>
-      <If when={event.type === "authorize"}>
-        <Text class="text-(--text-size-12) text-foreground">{m("scope")}</Text>
-      </If>
       <If when={event.type === "history"}>
         <Text class="text-(--text-size-12) text-foreground">{m("share")}</Text>
       </If>
@@ -234,9 +231,9 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
       </If>
       <If when={!!tool}>
         <Text class="text-(--text-size-12) text-foreground">
-          {m(tool?.risk === "read" ? "onceRead" : "onceWrite")}
+          {m("onceWrite")}
         </Text>
-        <If when={!!unknown}>
+        <If when={unknown}>
           <Text class="text-(--text-size-12) font-semibold text-destructive">
             {m("risk")}
           </Text>
@@ -272,26 +269,14 @@ export function Decision(props: { ai: AiState; event: Prompt }) {
             }}
           />
         </If>
-        <If when={event.type === "history" || event.type === "authorize"}>
+        <If when={event.type === "history"}>
           <Action
             compact
             testID="ai-authorize-once"
             label={m("once")}
-            disabled={event.type === "history" ? !live() : !valid()}
+            disabled={!live()}
             onPress={() => {
-              if (event.type === "history" ? live() : valid())
-                ai.authorize(id, "once");
-            }}
-          />
-        </If>
-        <If when={event.type === "authorize"}>
-          <Action
-            compact
-            testID="ai-authorize-session"
-            label={m("session")}
-            disabled={!valid()}
-            onPress={() => {
-              if (valid()) ai.authorize(id, "session");
+              if (live()) ai.authorize(id, "once");
             }}
           />
         </If>

@@ -7,8 +7,9 @@ switch. You can change pages or collapse the panel while a request runs. Use
 **Stop** to interrupt it.
 
 **Ask** is the default for new conversations. It answers general questions without
-a Redis connection. With a bound target and a tool-capable model, it can request
-permission to read live data. **Agent** can also propose changes for your approval.
+a Redis connection. With a tool-capable model, both modes can select online
+connections and read live data without prompting. **Agent** can also propose
+changes. Each write requires your approval.
 Both modes send your input to the selected model provider. For sensitive
 work, read [What Ferrix saves](#what-ferrix-saves) before entering any data.
 
@@ -172,7 +173,7 @@ full local history. Check important details before relying on the summary.
 Type `@` to choose available context, or use an action such as **Analyze key
 with AI** or **Explain result with AI**. These actions prepare a draft. Review
 the text and remove sensitive attachments before sending. Both modes can see
-the snapshot you include. Adding a reference grants no live Redis access.
+the snapshot you include. The model can also request live reads on online connections.
 
 Choose a vision-capable model for images. Attach up to eight files
 per message, at most 5 MiB each and 10 MiB combined. Use PNG, JPEG, WebP or GIF
@@ -191,18 +192,16 @@ summary. A title or summary request that depends on withheld history stops.
 
 ## Work with Redis in Ask and Agent modes
 
-Ask can use authorized reads to answer questions such as “Which keys use the
-most memory?” It skips disconnected targets.
-Ask blocks writes, deletions and commands with unknown effects. Switch to Agent
-to request changes. Changing modes clears existing read grants.
+Ask can read Redis directly to answer questions such as “Which keys use the
+most memory?” It skips disconnected targets and blocks writes, deletions and
+commands with unknown effects. Switch to Agent to request changes.
 
 Both modes can chat without a selected connection. With a tool-capable model,
 try “Which Redis connections are online?” or “Switch to Orders DB 3 and check
 its memory usage.” Ask and Agent can select an online connection automatically
 and continue the same request. Ask stays read-only. If you omit
 the DB, it uses the connection’s current DB at the start of the turn. A switch
-replaces **all** targets in this chat and clears their read grants. Check the
-new target on the read access card before allowing a Redis operation.
+replaces **all** targets in this chat.
 
 New conversations can start with the active Redis connection and database.
 Click the connection name or **Connections and databases** above the message
@@ -212,29 +211,30 @@ Cluster connections use DB 0. Switching Workspaces does not retarget the
 conversation. Both modes use isolated Redis connections and leave the Workspace
 and [Console](CLI.md) database selections alone.
 
+Read results can include Key names, values and server data. Ferrix sends these
+results to the selected provider without asking first. Disconnect sensitive
+connections before using a tool-capable model to prevent automatic selection.
+Redis account permissions still apply.
+
 <img src="imgs/ai-targets.png" width="320" alt="Choosing a live connection and database in Ask mode">
 
 The model uses aliases such as `target-1` to route commands for the current
 run. Calling `list_sessions` shares the display names of **all connections
-online at the start of the turn** with the provider, even before you grant
-read access. Only selected targets include DB numbers and command aliases.
-Check the connection and database on each approval card. Denying
-a Redis read cannot recall information already shared.
+online at the start of the turn** with the provider. Only selected targets
+include DB numbers and command aliases. Check the connection and database on
+each approval card.
 
 | Request | What to check |
 | --- | --- |
-| Read access | Confirm the provider, connection and database. Allow for this turn or this conversation, or deny. A grant can expose Key names, values and server data to the provider. |
 | Known write | Check the exact command, target, arguments, proposed changes and expiry. Each write needs its own approval. |
 | Unknown command | Ferrix may be unable to identify all affected Keys or predict the effect on data and expiry. Deny unless you understand the risk of modification or deletion. Each invocation needs separate risk approval. It cannot be approved in bulk or remembered. |
 | Blocked command | Ferrix refuses known dangerous commands even if you ask it to proceed. Examples include `FLUSHALL`, `FLUSHDB`, `SHUTDOWN`, `CONFIG SET`, `ACL SETUSER`, `MODULE`, `REPLICAOF`, `DEBUG`, `KEYS` and Lua or Function execution. |
 
-Use the approval controls in the panel. Typing “yes” cannot authorize a tool.
-Read permission is scoped to the conversation, provider, connection and
-database. Use **Revoke access** in **Connections and databases** when
-finished. Disconnecting a target cancels requests that include it. Chats without
-Redis tools can continue. After restarting Ferrix, bind saved targets again.
-Branches keep target choices but require fresh authorization. Neither mode has
-a shell, arbitrary network tool or MCP integration.
+Use the approval controls in the panel. Typing “yes” cannot approve a write.
+Disconnecting a target cancels requests that include it. Chats without Redis
+tools can continue. After restarting Ferrix, bind saved targets again.
+Branches keep target choices. Neither mode has a shell, arbitrary network tool
+or MCP integration.
 
 When a provider supplies reasoning summaries, each summary appears where it
 arrived in the reply. Select **Reasoning summary** to expand that section.
@@ -254,9 +254,9 @@ Redis commands require a target alias as input.
 
 | Tool | What it does |
 | --- | --- |
-| `list_sessions` | List online connections and their aliases. Selected databases include a target alias and read access status. Listing runs no Redis commands. |
-| `request_agent_mode` | In Ask, request a switch to Agent. Accept to continue the task with fresh permissions. Decline to stay in Ask for this turn. |
-| `switch_connection` | Ask or Agent selects an online connection and DB for this chat. The Workspace and Console stay unchanged. Selection grants no Redis access. |
+| `list_sessions` | List online connections and their aliases. Selected databases include a target alias. Listing runs no Redis commands. |
+| `request_agent_mode` | In Ask, request a switch to Agent. Switching does not approve any writes. Decline to stay in Ask for this turn. |
+| `switch_connection` | Ask or Agent selects an online connection and DB for this chat. The model can read it immediately. The Workspace and Console stay unchanged. |
 | `redis_server_info` | Read server status or a specific `INFO` section. |
 | `redis_scan_keys` | Search a bounded page of Key names with an optional glob pattern and cursor. |
 | `redis_inspect_key` | Check a Key’s type, expiry, length and estimated memory without fetching its value. |
@@ -275,10 +275,9 @@ correct its request or choose another permitted tool within the same budget.
 If validation fails, no calls in the batch run. If an operation fails during
 execution, Ferrix keeps completed results, waits for active reads and skips
 calls that have yet to start. Each new write still needs separate approval.
-If you deny Redis access or decline a proposed command, Ferrix tells the model
-that the command did not run. The model can still answer. For the rest of
-that turn, denying access blocks Redis operations on that database. Declining
-a write blocks further writes there but leaves authorized reads available.
+If you decline a proposed command, Ferrix tells the model that the command did
+not run. For the rest of that turn, Ferrix blocks further writes to the same
+database. Reads remain available.
 Stopping the request or losing track of a write’s outcome ends the run.
 
 Check sampling and truncation indicators before drawing conclusions. A scan
@@ -293,8 +292,9 @@ preview, check the new state before approving another attempt. Stopping a
 request cannot undo a write. If the outcome is unknown, inspect the target
 in the Workspace before trying again. Ferrix does not replay the write.
 
-Requesting execution from a code block in Agent mode requires one unambiguous
-single-line command, one target and explicit approval, even for a read.
+In Agent mode, select the run button on a code block and choose one target
+for a single-line Redis command. Reads run immediately. Writes and commands
+with unknown effects require individual approval.
 Inserting a command into the Console leaves it in the input for you to edit.
 Commands you run there follow the [CLI rules](CLI.md#commands-and-connection-state)
 outside Agent approval.
@@ -328,6 +328,6 @@ outside Agent approval.
   audit log. Clearing local history cannot erase backups or provider records.
 - **Provider secrets** use the shared [credential vault](CREDENTIALS.md#ai-provider-credentials).
   Configuration exports exclude credentials, vault references, conversation
-  history and grants. Review instructions and templates before sharing an
+  history and approvals. Review instructions and templates before sharing an
   export. Imports create disabled providers with new IDs and can change
   preferences and instructions. Local history retention stays unchanged.
