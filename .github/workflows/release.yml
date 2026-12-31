@@ -122,6 +122,9 @@ jobs:
           if [[ $TARGET == linux ]]; then
             nsh package --target linux --format rpm
             nsh package --target linux --format appimage
+          elif [[ $TARGET == macos ]]; then
+            # NSH skips the update archive for unsigned macOS bundles.
+            nsh package --target macos --sign -
           else
             nsh package --target "$TARGET"
           fi
