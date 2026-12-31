@@ -69,7 +69,7 @@ test("AI code insertion, opening and target selection never approve commands", a
   const app = await open("./messages.fixture.tsx", options);
   expect(app.texts().join(" ")).toContain("Tokens unknown · $0 · 100 ms");
   await app.press("ai-code-insert");
-  expect(app.texts()).toContain("insert/GET demo");
+  expect(app.texts()).toContain("insert/SET demo 42");
   await app.press("ai-code-open");
   expect(app.texts()).toContain("open");
   await app.press("ai-tools-toggle");
@@ -93,7 +93,7 @@ test("AI code insertion, opening and target selection never approve commands", a
   await app.press("ai-code-request");
   expect(app.count("ai-approve")).toBe(0);
   await app.press("Demo · DB 2");
-  expect(app.texts()).toContain("a/GET demo");
+  expect(app.texts()).toContain("a/SET demo 42");
   expect(app.texts().join(" ")).toContain("pttlMs");
   expect(app.enabled("ai-approve")).toBe(true);
   await app.press("unbind");
@@ -147,7 +147,7 @@ test("AI image paste observes the selected model vision capability", async () =>
   expect(app.dialogs().length).toBe(1);
 });
 
-test("AI Agent mode consent cannot approve a command or a read", async () => {
+test("AI Agent mode consent cannot approve a command or share history", async () => {
   const app = await open("./messages.fixture.tsx", options);
   await app.press("mode");
   await app.press("ai-tools-toggle");
@@ -165,20 +165,12 @@ test("AI Agent mode consent cannot approve a command or a read", async () => {
   expect(app.texts()).toContain("mode/agent");
 });
 
-test("AI cross-provider consent cannot grant session-wide Redis access", async () => {
+test("AI cross-provider history consent applies only to the pending request", async () => {
   const app = await open("./messages.fixture.tsx", options);
   await app.press("history");
-  expect(app.count("ai-authorize-session")).toBe(0);
   await app.press("ai-authorize-once");
   expect(app.texts()).toContain("history/once");
-  await app.press("authorize");
-  await app.press("ai-tools-toggle");
-  expect(app.texts().includes("Demo · DB 2")).toBe(false);
-  await app.press("ai-tool-toggle-selected");
-  expect(app.texts()).toContain("Demo · DB 2");
-  await app.press("ai-authorize-once");
-  expect(app.texts()).toContain("read/once");
-  await app.press("authorize");
-  await app.press("ai-authorize-session");
-  expect(app.texts()).toContain("read/session");
+  await app.press("history");
+  await app.press("ai-deny");
+  expect(app.texts()).toContain("history/deny");
 });

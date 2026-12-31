@@ -94,8 +94,6 @@ export interface AiState {
   bind(connectionId: string, database: number): void;
   unbind(targetId: string): void;
   bound(targetId: string): boolean;
-  revoke(targetId: string): void;
-  authorized(targetId: string): boolean;
   target(targetId: string): AiTarget | undefined;
 
   setDraft(text: string): void;

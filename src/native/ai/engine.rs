@@ -85,7 +85,7 @@ pub struct AiChat;
 #[module]
 impl AiChat {
     /// Bind the conversation's AiTarget JSON to a live Redis session and database.
-    /// Reject stale generations. Each new binding requires fresh authorization.
+    /// Reject stale generations. Bound targets support direct reads in both modes.
     pub fn bind(
         session_id: String,
         target_json: String,
@@ -104,19 +104,13 @@ impl AiChat {
         REGISTRY.lock().unwrap().bind(session_id, target, handle)
     }
 
-    /// Remove the target ID and its grants from the conversation.
+    /// Remove the target ID from the conversation.
     /// Removing a binding cancels a run that includes this target.
     pub fn unbind(session_id: String, target_id: String) {
         REGISTRY.lock().unwrap().unbind(&(session_id, target_id));
     }
 
-    /// Revoke all provider grants for this target and cancel any run using it.
-    /// Keep the binding for future authorization.
-    pub fn revoke(session_id: String, target_id: String) {
-        REGISTRY.lock().unwrap().revoke(&(session_id, target_id));
-    }
-
-    /// Cancel the conversation's active run and discard all its bindings and grants.
+    /// Cancel the conversation's active run and discard all its bindings.
     /// The underlying Redis sessions remain open.
     pub fn release(session_id: String) {
         REGISTRY.lock().unwrap().release(&session_id);
@@ -161,14 +155,11 @@ impl AiChat {
         }
     }
 
-    /// Answer the pending request ID for this run. Use `once` for this run,
-    /// `session` for this conversation, provider and target, or `deny` to refuse.
-    /// Cross-provider history transfers accept only `once` or `deny`.
-    /// Only a pending mode switch accepts `agent`. This grants no Redis access.
+    /// Use `once` to share history with another provider, `agent` to switch
+    /// modes or `deny` to refuse either request. Writes use `approve` separately.
     pub fn authorize(run_id: String, request_id: String, scope: String) -> Result<(), JsError> {
         let choice = match scope.as_str() {
             "once" => Answer::Once,
-            "session" => Answer::Session,
             "agent" => Answer::EnableAgent,
             "deny" => Answer::Deny,
             _ => return Err(invalid()),

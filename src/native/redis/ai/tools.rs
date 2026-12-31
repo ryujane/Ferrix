@@ -107,7 +107,7 @@ pub(crate) const SWITCH_CONNECTION: &str = "switch_connection";
 const TOOLS: &[Tool] = &[
     Tool {
         name: LIST_SESSIONS,
-        description: "List online Redis connections at the start of this turn, including connection aliases and names. Only selected databases have a targetId and readAuthorized status. Listing grants no access.",
+        description: "List Redis connections online at turn start, including names and aliases. Selected databases include a targetId for direct reads. Listing runs no Redis commands.",
         fields: &[],
         handler: Handler::ListSessions,
     },
@@ -119,7 +119,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: SWITCH_CONNECTION,
-        description: "Select an online Redis connection for this chat, replacing its previous targets. Use a connection alias from list_sessions. Omit database to use that connection's current DB, always 0 for clusters. Call alone and use the returned targetId. Selection grants no Redis access.",
+        description: "Select an online Redis connection for this chat, replacing its previous targets. Use a connection alias from list_sessions. Omit database to use that connection's current DB, always 0 for clusters. Call alone and use the returned targetId for subsequent commands.",
         fields: &[("connection", RequiredText), ("database", Database)],
         handler: Handler::SwitchConnection,
     },

@@ -147,7 +147,7 @@ export function Code(props: {
         />
         <IconButton
           size={26}
-          icon="shield"
+          icon="play"
           label={m("request")}
           testID="ai-code-request"
           disabled={!requestable()}

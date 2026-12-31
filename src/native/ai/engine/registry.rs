@@ -1,7 +1,6 @@
-//! Runtime authority never enters a serialized session. A binding owns its
-//! grants, so replacing even an identically named Session loses all authority.
+//! A saved target never substitutes for a live Redis session binding.
 use super::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use tokio::sync::{Notify, oneshot};
@@ -19,40 +18,21 @@ pub(super) struct Registry {
 struct Binding {
     target: AiTarget,
     session: AgentSession,
-    access: Arc<Mutex<Access>>,
     stop: CancellationToken,
-}
-
-#[derive(Default)]
-struct Access {
-    providers: HashSet<String>,
     // At most one run per conversation can be using this binding.
     active: Option<CancellationToken>,
-}
-
-impl Access {
-    fn revoke(&mut self) {
-        if let Some(token) = self.active.take() {
-            token.cancel();
-        }
-        self.providers.clear();
-    }
 }
 
 impl Drop for Binding {
     fn drop(&mut self) {
         self.stop.cancel();
-        self.access.lock().unwrap().revoke();
+        if let Some(token) = self.active.take() {
+            token.cancel();
+        }
     }
 }
 
-pub(super) struct Target {
-    pub session: AgentSession,
-    access: Arc<Mutex<Access>>,
-    authorized: bool,
-}
-
-pub(super) type Targets = HashMap<String, Target>;
+pub(super) type Targets = HashMap<String, AgentSession>;
 
 impl Registry {
     pub fn bind(
@@ -69,7 +49,7 @@ impl Registry {
             Binding {
                 target,
                 session: handle.clone(),
-                access: Arc::default(),
+                active: None,
                 stop: stop.clone(),
             },
         );
@@ -86,12 +66,6 @@ impl Registry {
             }
         });
         Ok(())
-    }
-
-    pub fn revoke(&mut self, key: &(String, String)) {
-        if let Some(binding) = self.bindings.get(key) {
-            binding.access.lock().unwrap().revoke();
-        }
     }
 
     pub fn unbind(&mut self, key: &(String, String)) {
@@ -120,44 +94,41 @@ impl Registry {
                 token.cancel();
             }
         }
-        if let Some(id) = provider {
-            for binding in self.bindings.values() {
-                binding.access.lock().unwrap().providers.remove(id);
-            }
-        } else {
+        if provider.is_none() {
             self.bindings.clear();
         }
     }
 
-    fn bound(&self, session: &str, target: &AiTarget) -> Result<Target, JsError> {
+    fn bound(&self, session: &str, target: &AiTarget) -> Result<AgentSession, JsError> {
         let key = (session.to_owned(), target.id.clone());
         let binding = self.bindings.get(&key).ok_or_else(unbound)?;
         if binding.target != *target || binding.session.is_closed() {
             return Err(unbound());
         }
-        Ok(Target {
-            session: binding.session.clone(),
-            access: binding.access.clone(),
-            authorized: false,
-        })
+        Ok(binding.session.clone())
+    }
+
+    // Update cancellation links only after validating the entire selection.
+    fn track_targets(&mut self, run: &Run, targets: &Targets) {
+        for ((session, id), binding) in &mut self.bindings {
+            if *session == run.session {
+                binding.active = targets.contains_key(id).then(|| run.cancel.clone());
+            }
+        }
     }
 
     pub fn switch_target(
-        &self,
+        &mut self,
         run: &Run,
         targets: &mut Targets,
         target: &AiTarget,
     ) -> Result<(), JsError> {
         run.check()?;
         let next = self.bound(&run.session, target)?;
-        next.access.lock().unwrap().active = Some(run.cancel.clone());
-        // The UI releases the old bindings after TargetSwitched. They must
-        // no longer cancel this run, and no prior grant follows the switch.
-        for old in targets.values() {
-            old.access.lock().unwrap().active = None;
-        }
         targets.clear();
         targets.insert(target.id.clone(), next);
+        // Releasing the old bindings after TargetSwitched must not cancel this run.
+        self.track_targets(run, targets);
         Ok(())
     }
 
@@ -178,10 +149,8 @@ impl Registry {
             }
         }
         let run = Arc::new(Run::new(&request.session_id, &request.provider_id));
-        for target in targets.values_mut() {
-            let mut access = target.access.lock().unwrap();
-            access.active = Some(run.cancel.clone());
-            target.authorized = access.providers.contains(&run.provider);
+        if !targets.is_empty() {
+            self.track_targets(&run, &targets);
         }
         self.runs.insert(run.id.clone(), run.clone());
         Ok((run, targets))
@@ -251,7 +220,6 @@ pub(super) enum Answer {
     Once,
     EnableAgent,
     Bound,
-    Session,
     Deny,
     Approve(bool),
     Resume,
@@ -259,7 +227,6 @@ pub(super) enum Answer {
 
 #[derive(Clone, Copy)]
 pub(super) enum Prompt {
-    Read,
     AgentMode,
     Binding,
     History,
@@ -271,8 +238,7 @@ impl Prompt {
     fn accepts(self, answer: &Answer) -> bool {
         matches!(
             (self, answer),
-            (Self::Read, Answer::Once | Answer::Session | Answer::Deny)
-                | (Self::History, Answer::Once | Answer::Deny)
+            (Self::History, Answer::Once | Answer::Deny)
                 | (Self::AgentMode, Answer::EnableAgent | Answer::Deny)
                 | (Self::Binding, Answer::Bound)
                 | (Self::Write, Answer::Approve(_))
@@ -438,44 +404,5 @@ impl Run {
             .map_err(|_| stale())?;
         self.check()?;
         Ok(answer)
-    }
-}
-
-impl Target {
-    pub fn authorized(&self) -> bool {
-        self.authorized
-    }
-
-    pub fn clear_grants(&mut self) {
-        self.access.lock().unwrap().providers.clear();
-        self.authorized = false;
-    }
-
-    pub async fn authorize(&mut self, run: &Run, id: &str) -> Result<bool, JsError> {
-        run.check()?;
-        if self.session.is_closed() {
-            return Err(unbound());
-        }
-        if self.authorized {
-            return Ok(true);
-        }
-        let choice = run
-            .prompt(Prompt::Read, |request_id| AiEvent::Authorize {
-                request_id,
-                target_id: id.into(),
-            })
-            .await?;
-        match choice {
-            Answer::Session => {
-                // Check cancellation under the same lock as revocation.
-                let mut access = self.access.lock().unwrap();
-                run.check()?;
-                access.providers.insert(run.provider.clone());
-            }
-            Answer::Once => {}
-            _ => return Ok(false),
-        }
-        self.authorized = true;
-        Ok(true)
     }
 }

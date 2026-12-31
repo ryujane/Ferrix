@@ -96,7 +96,7 @@ async fn approval_is_typed_run_local_and_consumed_once() {
         let id = events[0]["requestId"].as_str().unwrap();
         assert!(b.answer(id, Answer::Approve(true)).is_err());
         assert!(a.answer("approve everything", Answer::Approve(true)).is_err());
-        assert!(a.answer(id, Answer::Session).is_err());
+        assert!(a.answer(id, Answer::Once).is_err());
         assert!(a.answer(id, Answer::Resume).is_err());
         a.answer(id, Answer::Approve(false)).unwrap();
         assert!(a.answer(id, Answer::Approve(true)).is_err());
@@ -105,7 +105,7 @@ async fn approval_is_typed_run_local_and_consumed_once() {
 }
 
 #[tokio::test]
-async fn cross_provider_consent_cannot_be_remembered_or_repurposed() {
+async fn cross_provider_consent_is_typed_and_cancellation_overrides_acceptance() {
     let mut registry = Registry::default();
     let a = registry.register(&request("a")).unwrap().0;
     let (answer, ()) = tokio::join!(biased;
@@ -113,7 +113,7 @@ async fn cross_provider_consent_cannot_be_remembered_or_repurposed() {
         async {
             let events: serde_json::Value = serde_json::to_value(a.next_events().await.0).unwrap();
             let id = events[0]["requestId"].as_str().unwrap();
-            assert!(a.answer(id, Answer::Session).is_err());
+            assert!(a.answer(id, Answer::EnableAgent).is_err());
             assert!(a.answer(id, Answer::Approve(true)).is_err());
             a.answer(id, Answer::Once).unwrap();
             registry.invalidate(None);
@@ -277,8 +277,8 @@ async fn chat_delivers_sse_text_before_the_server_sends_the_next_frame() {
 }
 
 #[tokio::test]
-async fn ask_grants_are_scoped_to_the_binding_and_disconnect_spares_plain_chat() {
-    let (session, log, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
+async fn disconnect_cancels_bound_ask_but_spares_plain_chat() {
+    let (session, _, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
     let mut registry = Registry::default();
     let mut req = request("ask");
     let target = AiTarget {
@@ -297,35 +297,58 @@ async fn ask_grants_are_scoped_to_the_binding_and_disconnect_spares_plain_chat()
     plain.check().unwrap();
     registry.retire(&plain.id);
     bind(&mut registry);
-    req.targets.push(target.clone());
-    let initial = log.lock().unwrap().len();
-    for answer in [Answer::Deny, Answer::Once, Answer::Session] {
-        let (run, mut targets) = registry.register(&req).unwrap();
-        let allowed = answer != Answer::Deny;
-        let access = targets.get_mut("db").unwrap().authorize(&run, "db");
-        tokio::pin!(access);
-        let events = tokio::select! {
-            result = &mut access => panic!("expected consent before {result:?}"),
-            (events, _) = run.next_events() => events,
-        };
-        let AiEvent::Authorize { request_id, .. } = &events[0] else {
-            panic!("expected read consent")
-        };
-        run.answer(request_id, answer).unwrap();
-        assert_eq!(access.await.unwrap(), allowed);
-        registry.retire(&run.id);
-    }
-    let (run, mut targets) = registry.register(&req).unwrap();
-    let access = targets.get_mut("db").unwrap().authorize(&run, "db");
-    assert!(
-        tokio::time::timeout(Duration::from_secs(1), access)
-            .await
-            .unwrap()
-            .unwrap()
-    );
+    req.targets.push(target);
+    let (run, _) = registry.register(&req).unwrap();
     registry.unbind(&key);
     assert!(run.cancel.is_cancelled());
-    assert_eq!(log.lock().unwrap().len(), initial);
+    server.abort();
+}
+
+#[tokio::test]
+async fn manual_read_returns_data_without_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite3");
+    crate::native::app_store::open_metadata(&path).unwrap();
+    let (session, log, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
+    let mut req = request("manual");
+    req.purpose = "command".into();
+    req.mode = "agent".into();
+    req.command = Some(vec!["JSON.GET".into(), "doc".into(), "$.price".into()]);
+    let target = AiTarget {
+        id: "db".into(),
+        generation: "1".into(),
+        ..Default::default()
+    };
+    let mut registry = Registry::default();
+    registry
+        .bind(
+            req.session_id.clone(),
+            target.clone(),
+            AgentSession::bind(&session, 0, "1").unwrap(),
+        )
+        .unwrap();
+    req.targets.push(target);
+    let (run, targets) = registry.register(&req).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        conversation::execute(&run, req, path, targets),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    run.finish(Ok(()));
+    let (events, _) = run.next_events().await;
+    assert!(events.iter().all(|e| !matches!(e, AiEvent::Approve { .. })));
+    assert!(events.iter().any(|e| matches!(e, AiEvent::Tool { tool }
+        if tool.status == "done" && tool.result.as_deref().is_some_and(|s| s.contains("[123]")))));
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a[0] == "JSON.GET")
+            .count(),
+        1
+    );
     server.abort();
 }
 
@@ -402,9 +425,6 @@ async fn reads_refill_free_slots_and_preserve_result_order_across_write_and_budg
         loop {
             for event in run.next_events().await.0 {
                 match event {
-                    AiEvent::Authorize { request_id, .. } => {
-                        run.answer(&request_id, Answer::Once).unwrap()
-                    }
                     AiEvent::Tool { tool } if tool.status == "running" => {
                         active += 1;
                         peak = peak.max(active);
@@ -489,7 +509,7 @@ async fn reads_refill_free_slots_and_preserve_result_order_across_write_and_budg
 }
 
 #[tokio::test]
-async fn agent_requires_separate_approval_for_a_write_and_an_unknown_command() {
+async fn agent_requires_separate_approval_for_repeated_writes_and_unknown_commands() {
     let (session, log, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
     let mut req = request("changes");
     req.mode = "agent".into();
@@ -560,33 +580,36 @@ async fn agent_requires_separate_approval_for_a_write_and_an_unknown_command() {
             name: "list_sessions".into(),
             arguments: serde_json::json!({}),
         },
+        call("redis_write", &set),
         call("redis_write", &["TEST.UNKNOWN", "k"]),
     ];
     let user = async {
-        let mut first = None;
+        let mut approvals = Vec::new();
         let mut listed = false;
         loop {
             for event in run.next_events().await.0 {
                 match event {
-                    AiEvent::Authorize { request_id, .. } => {
-                        run.answer(&request_id, Answer::Once).unwrap()
-                    }
                     AiEvent::Tool { tool } if tool.name == "list_sessions" => {
                         assert!(log.lock().unwrap().iter().any(|a| a[0] == "EXEC"));
                         listed = true;
                     }
                     AiEvent::Approve { request_id, tool } => {
-                        if let Some(previous) = first {
+                        assert!(!approvals.contains(&request_id));
+                        assert_eq!(
+                            log.lock().unwrap().iter().filter(|a| a[0] == "SET").count(),
+                            approvals.len()
+                        );
+                        if !approvals.is_empty() {
                             assert!(listed);
-                            assert_ne!(previous, request_id);
+                        }
+                        if approvals.len() == 2 {
                             assert_eq!(tool.risk.as_deref(), Some("unknown"));
                             run.answer(&request_id, Answer::Approve(false)).unwrap();
                             return;
                         }
                         assert_eq!(tool.risk.as_deref(), Some("write"));
-                        assert!(log.lock().unwrap().iter().all(|a| a[0] != "SET"));
                         run.answer(&request_id, Answer::Approve(true)).unwrap();
-                        first = Some(request_id);
+                        approvals.push(request_id);
                     }
                     _ => {}
                 }
@@ -600,7 +623,8 @@ async fn agent_requires_separate_approval_for_a_write_and_an_unknown_command() {
     .unwrap();
     let results = result.unwrap();
     assert!(results[0].content.contains("acknowledged"));
-    assert!(results[2].is_error && results[2].content.contains("AI_ACCESS_DENIED"));
+    assert!(results[2].content.contains("acknowledged"));
+    assert!(results[3].is_error && results[3].content.contains("AI_ACCESS_DENIED"));
     let retry = [call("redis_write", &["TEST.UNKNOWN", "k"])];
     let denied = tokio::time::timeout(
         Duration::from_secs(1),
@@ -612,7 +636,7 @@ async fn agent_requires_separate_approval_for_a_write_and_an_unknown_command() {
     assert!(denied[0].content.contains("AI_ACCESS_DENIED"));
     server.abort();
     let log = log.lock().unwrap();
-    assert_eq!(log.iter().filter(|a| a[0] == "SET").count(), 1);
+    assert_eq!(log.iter().filter(|a| a[0] == "SET").count(), 2);
     assert!(log.iter().all(|a| a[0] != "TEST.UNKNOWN"));
 }
 
@@ -689,7 +713,7 @@ async fn finish_after_failure(listener: &tokio::net::TcpListener, code: &str) {
 }
 
 #[tokio::test]
-async fn list_sessions_shares_online_names_but_only_selected_databases_without_granting_access() {
+async fn list_sessions_shares_online_names_but_only_selected_databases() {
     use serde_json::{Value, json};
     for allow in [false, true] {
         let (dir, listener) = loopback_provider().await;
@@ -746,10 +770,10 @@ async fn list_sessions_shares_online_names_but_only_selected_databases_without_g
             assert_eq!(
                 result["sessions"],
                 json!([
-                    {"connection":"connection-1","connectionName":"订单缓存","database":0,"targetId":"target-1","readAuthorized":false},
-                    {"connection":"connection-1","connectionName":"订单缓存","database":987651,"targetId":"target-2","readAuthorized":false},
-                    {"connection":"connection-2","connectionName":"Staging","database":987652,"targetId":"target-3","readAuthorized":false},
-                    {"connection":"connection-3","connectionName":"[REDACTED]","database":987654,"targetId":"target-4","readAuthorized":false},
+                    {"connection":"connection-1","connectionName":"订单缓存","database":0,"targetId":"target-1"},
+                    {"connection":"connection-1","connectionName":"订单缓存","database":987651,"targetId":"target-2"},
+                    {"connection":"connection-2","connectionName":"Staging","database":987652,"targetId":"target-3"},
+                    {"connection":"connection-3","connectionName":"[REDACTED]","database":987654,"targetId":"target-4"},
                     {"connection":"connection-4","connectionName":"Unselected"}
                 ])
             );
@@ -790,7 +814,6 @@ async fn list_sessions_shares_online_names_but_only_selected_databases_without_g
             let mut listed = false;
             let mut introduction = String::new();
             let mut enabled = false;
-            let mut grants = 0;
             loop {
                 for event in run.next_events().await.0 {
                     match event {
@@ -803,16 +826,10 @@ async fn list_sessions_shares_online_names_but_only_selected_databases_without_g
                             listed = true;
                         }
                         other if !listed => panic!("unexpected event before listing: {other:?}"),
-                        AiEvent::Authorize { request_id, .. } => {
-                            assert!(listed);
-                            grants += 1;
-                            run.answer(&request_id, Answer::Session).unwrap();
-                        }
                         AiEvent::AgentMode { request_id, reason } => {
                             assert_eq!(reason, "Set a key");
-                            assert_eq!(grants, 1);
                             assert!(run.answer(&request_id, Answer::Approve(true)).is_err());
-                            assert!(run.answer(&request_id, Answer::Session).is_err());
+                            assert!(run.answer(&request_id, Answer::Once).is_err());
                             run.answer(
                                 &request_id,
                                 if allow {
@@ -829,7 +846,7 @@ async fn list_sessions_shares_online_names_but_only_selected_databases_without_g
                         }
                         AiEvent::AgentModeEnabled => enabled = true,
                         AiEvent::Approve { request_id, .. } => {
-                            assert!(enabled && grants == 2);
+                            assert!(enabled);
                             assert!(log.lock().unwrap().iter().all(|a| a[0] != "EXEC"));
                             run.answer(&request_id, Answer::Approve(true)).unwrap();
                             return;
@@ -858,116 +875,107 @@ async fn list_sessions_shares_online_names_but_only_selected_databases_without_g
 }
 
 #[tokio::test]
-async fn user_denials_reach_the_model_without_reprompting_or_executing_the_command() {
+async fn denied_write_blocks_retries_across_aliases_but_allows_reads() {
     use serde_json::json;
-    for write in [false, true] {
-        let (dir, listener) = loopback_provider().await;
-        let (session, log, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
-        let mut req = request(&nonce());
-        req.temporary = true;
-        req.mode = "agent".into();
-        let mut registry = Registry::default();
-        for id in ["selected", "other-alias"] {
-            let target = AiTarget {
-                id: id.into(),
-                generation: "1".into(),
-                ..Default::default()
-            };
-            registry
-                .bind(
-                    req.session_id.clone(),
-                    target.clone(),
-                    AgentSession::bind(&session, 0, "1").unwrap(),
-                )
-                .unwrap();
-            req.targets.push(target);
-        }
-        let (run, targets) = registry.register(&req).unwrap();
-        let client = conversation::execute(&run, req, dir.path().join("app.sqlite3"), targets);
-        let provider = async {
-            let (mut socket, _) = receive_request(&listener).await;
-            let (name, argv) = if write {
-                ("redis_write", json!(["SET", "k", "secret"]))
-            } else {
-                ("redis_read", json!(["JSON.GET", "doc"]))
-            };
-            for alias in ["target-1", "target-2"] {
-                reply_tool(socket, name, json!({"targetId":alias,"argv":argv})).await;
-                socket = receive_failure(&listener, "AI_ACCESS_DENIED").await;
-            }
-            if write {
-                reply_call(socket, "redis_read", &["JSON.GET", "doc"]).await;
-                let (next, body) = receive_request(&listener).await;
-                assert!(
-                    body["messages"].as_array().unwrap().last().unwrap()["content"]
-                        .as_str()
-                        .unwrap()
-                        .contains("[123]")
-                );
-                socket = next;
-            }
-            reply_message(
+    let (dir, listener) = loopback_provider().await;
+    let (session, log, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
+    let mut req = request(&nonce());
+    req.temporary = true;
+    req.mode = "agent".into();
+    let mut registry = Registry::default();
+    req.connections.push(AiConnection {
+        id: "local".into(),
+        name: "Local".into(),
+        generation: "1".into(),
+        cluster: false,
+        database: 0,
+    });
+    for id in ["selected", "other-alias"] {
+        let target = AiTarget {
+            id: id.into(),
+            connection_id: "local".into(),
+            generation: "1".into(),
+            ..Default::default()
+        };
+        registry
+            .bind(
+                req.session_id.clone(),
+                target.clone(),
+                AgentSession::bind(&session, 0, "1").unwrap(),
+            )
+            .unwrap();
+        req.targets.push(target);
+    }
+    let (run, targets) = registry.register(&req).unwrap();
+    let client = conversation::execute(&run, req, dir.path().join("app.sqlite3"), targets);
+    let provider = async {
+        let (mut socket, _) = receive_request(&listener).await;
+        for alias in ["target-1", "target-2"] {
+            reply_tool(
                 socket,
-                json!({"role":"assistant","content":"I respected your decision."}),
+                "redis_write",
+                json!({"targetId":alias,"argv":["SET","k","secret"]}),
             )
             .await;
-        };
-        let user = async {
-            let mut authorized = false;
-            let mut approved = false;
-            let mut answer = String::new();
-            loop {
-                let (events, finished) = run.next_events().await;
-                for event in events {
-                    match event {
-                        AiEvent::Authorize { request_id, .. } => {
-                            assert!(!authorized, "repeated read prompt");
-                            authorized = true;
-                            run.answer(
-                                &request_id,
-                                if write { Answer::Once } else { Answer::Deny },
-                            )
-                            .unwrap();
-                        }
-                        AiEvent::Approve { request_id, .. } => {
-                            assert!(write && !approved, "unexpected approval prompt");
-                            approved = true;
-                            run.answer(&request_id, Answer::Approve(false)).unwrap();
-                        }
-                        AiEvent::Delta { text } => answer.push_str(&text),
-                        AiEvent::Error { message, .. } => panic!("{message}"),
-                        _ => {}
+            socket = receive_failure(&listener, "AI_ACCESS_DENIED").await;
+        }
+        reply_call(socket, "redis_read", &["JSON.GET", "doc"]).await;
+        let (socket, body) = receive_request(&listener).await;
+        assert!(
+            body["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("[123]")
+        );
+        reply_message(
+            socket,
+            json!({"role":"assistant","content":"I respected your decision."}),
+        )
+        .await;
+    };
+    let user = async {
+        let mut denied = false;
+        let mut answer = String::new();
+        loop {
+            let (events, finished) = run.next_events().await;
+            for event in events {
+                match event {
+                    AiEvent::Approve { request_id, tool } => {
+                        assert!(!denied, "unexpected approval prompt");
+                        assert_eq!(tool.risk.as_deref(), Some("write"));
+                        denied = true;
+                        run.answer(&request_id, Answer::Approve(false)).unwrap();
                     }
-                }
-                if finished {
-                    break;
+                    AiEvent::Delta { text } => answer.push_str(&text),
+                    AiEvent::Error { message, .. } => panic!("{message}"),
+                    _ => {}
                 }
             }
-            assert!(authorized && approved == write);
-            assert_eq!(answer, "I respected your decision.");
-        };
-        tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(async { run.finish(client.await) }, provider, user);
-        })
-        .await
-        .unwrap();
-        server.abort();
-        let log = log.lock().unwrap();
-        assert!(
-            log.iter()
-                .all(|a| !matches!(a[0].as_str(), "SET" | "EXEC" | "MULTI"))
-        );
-        for command in ["WATCH", "JSON.GET"] {
-            assert_eq!(
-                log.iter().filter(|a| a[0] == command).count(),
-                usize::from(write)
-            );
+            if finished {
+                break;
+            }
         }
+        assert!(denied);
+        assert_eq!(answer, "I respected your decision.");
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(async { run.finish(client.await) }, provider, user);
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let log = log.lock().unwrap();
+    assert!(
+        log.iter()
+            .all(|a| !matches!(a[0].as_str(), "SET" | "EXEC" | "MULTI"))
+    );
+    for command in ["WATCH", "JSON.GET"] {
+        assert_eq!(log.iter().filter(|a| a[0] == command).count(), 1);
     }
 }
 
 #[tokio::test]
-async fn denied_history_and_redis_context_stay_private_while_the_fresh_question_is_answered() {
+async fn denied_history_stays_private_while_current_redis_context_and_reads_are_available() {
     let (dir, listener) = loopback_provider().await;
     let (session, _, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
     let mut req = request(&nonce());
@@ -975,8 +983,8 @@ async fn denied_history_and_redis_context_stay_private_while_the_fresh_question_
     req.summary = Some("withheld-summary".into());
     req.messages[0].content = "current question".into();
     req.messages[0].context = Some(vec![AiContext {
-        title: "withheld-title".into(),
-        content: "withheld-data".into(),
+        title: "current-title".into(),
+        content: "current-data".into(),
         target_id: Some("db".into()),
     }]);
     req.messages.insert(
@@ -1005,25 +1013,28 @@ async fn denied_history_and_redis_context_stay_private_while_the_fresh_question_
     let (run, targets) = registry.register(&req).unwrap();
     let client = conversation::execute(&run, req, dir.path().join("app.sqlite3"), targets);
     let user = async {
-        for _ in 0..2 {
-            let events = run.next_events().await.0;
-            let id = match &events[0] {
-                AiEvent::History { request_id, .. } | AiEvent::Authorize { request_id, .. } => {
-                    request_id
-                }
-                _ => panic!("expected a consent prompt"),
-            };
-            run.answer(id, Answer::Deny).unwrap();
-        }
+        let events = run.next_events().await.0;
+        let AiEvent::History { request_id, .. } = &events[0] else {
+            panic!("expected a history prompt");
+        };
+        run.answer(request_id, Answer::Deny).unwrap();
     };
     let provider = async {
         let (socket, body) = receive_request(&listener).await;
         let wire = body.to_string();
         assert!(!wire.contains("withheld-"));
         assert!(wire.contains("current question"));
-        assert!(wire.contains("declined to share") && wire.contains("denied Redis access"));
+        assert!(wire.contains("declined to share"));
+        assert!(wire.contains("current-title") && wire.contains("current-data"));
         reply_call(socket, "redis_read", &["PING"]).await;
-        finish_after_failure(&listener, "AI_ACCESS_DENIED").await;
+        let (socket, body) = receive_request(&listener).await;
+        let result = body["messages"].as_array().unwrap().last().unwrap();
+        assert!(result["content"].as_str().unwrap().contains("PONG"));
+        reply_message(
+            socket,
+            serde_json::json!({"role":"assistant","content":"PONG"}),
+        )
+        .await;
     };
     tokio::time::timeout(Duration::from_secs(3), async {
         tokio::join!(client, user, provider).0
@@ -1035,7 +1046,7 @@ async fn denied_history_and_redis_context_stay_private_while_the_fresh_question_
 }
 
 #[tokio::test]
-async fn ask_waits_for_access_returns_the_read_and_blocks_a_followup_write() {
+async fn ask_reads_without_approval_and_blocks_a_followup_write() {
     let (dir, listener) = loopback_provider().await;
     let (session, log, server) = redis::tests::fixture(redis::tests::Fault::Json).await;
     let mut req = request(&nonce());
@@ -1049,7 +1060,7 @@ async fn ask_waits_for_access_returns_the_read_and_blocks_a_followup_write() {
     let binding = AgentSession::bind(&session, 0, "1").unwrap();
     let mut registry = Registry::default();
     registry
-        .bind(req.session_id.clone(), target.clone(), binding)
+        .bind(req.session_id.clone(), target, binding)
         .unwrap();
     let (run, targets) = registry.register(&req).unwrap();
     let client = conversation::execute(&run, req, dir.path().join("app.sqlite3"), targets);
@@ -1102,24 +1113,8 @@ async fn ask_waits_for_access_returns_the_read_and_blocks_a_followup_write() {
         reply_call(socket, "redis_write", &["SET", "doc", "new"]).await;
         finish_after_failure(&listener, "AI_TOOL_DENIED").await;
     };
-    let user = async {
-        loop {
-            for event in run.next_events().await.0 {
-                if let AiEvent::Authorize {
-                    request_id,
-                    target_id,
-                } = event
-                {
-                    assert_eq!(target_id, target.id);
-                    assert!(!log.lock().unwrap().iter().any(|a| a[0] == "JSON.GET"));
-                    run.answer(&request_id, Answer::Once).unwrap();
-                    return;
-                }
-            }
-        }
-    };
     let result = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(client, provider, user).0
+        tokio::join!(client, provider).0
     })
     .await;
     server.abort();
@@ -1141,7 +1136,7 @@ fn tool_names(body: &serde_json::Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn empty_chat_can_discover_switch_and_request_access_in_the_same_turn() {
+async fn empty_chat_can_discover_switch_and_read_in_the_same_turn() {
     for mode in ["ask", "agent"] {
         discover_and_switch(mode).await;
     }
@@ -1224,9 +1219,13 @@ async fn discover_and_switch(mode: &str) {
         assert!(system.contains("redis_read"));
         assert_eq!(system.contains("redis_write"), mode == "agent");
         assert!(!system.contains("request_agent_mode"));
-        assert_eq!(changed["targetId"], "target-2");
-        assert_eq!(changed["database"], 3);
-        assert_eq!(changed["readAuthorized"], false);
+        assert_eq!(
+            changed,
+            json!({
+                "changed":true, "connection":"connection-1", "database":3,
+                "targetId":"target-2", "previousTargetsRemoved":true
+            })
+        );
         // A command using the original alias must never be rerouted to DB 3.
         reply_call(socket, "redis_read", &["JSON.GET", "doc", "$.price"]).await;
         finish_after_failure(&listener, "AI_TOOL_ARGUMENT").await;
@@ -1249,7 +1248,10 @@ async fn discover_and_switch(mode: &str) {
                     AiEvent::BindTarget { binding_id, target } => {
                         assert_eq!(target.database, if switches == 0 { 0 } else { 3 });
                         assert_eq!(target.connection_id, "private-id");
-                        assert!(run.answer(&binding_id, Answer::Session).is_err());
+                        if switches == 0 {
+                            previous = Some(target.id.clone());
+                        }
+                        assert!(run.answer(&binding_id, Answer::Once).is_err());
                         assert!(run.answer(&binding_id, Answer::Approve(true)).is_err());
                         let binding =
                             AgentSession::bind(&session, target.database, &target.generation)
@@ -1271,14 +1273,6 @@ async fn discover_and_switch(mode: &str) {
                             run.check().unwrap();
                             return;
                         }
-                    }
-                    AiEvent::Authorize {
-                        request_id,
-                        target_id,
-                    } => {
-                        assert_eq!(switches, 1);
-                        previous = Some(target_id);
-                        run.answer(&request_id, Answer::Session).unwrap();
                     }
                     _ => {}
                 }
@@ -1409,7 +1403,7 @@ async fn repeated_invalid_mode_requests_can_be_corrected_without_granting_consen
     assert_eq!(text, "No connections are online.");
 }
 
-/// Capture exactly what reaches HTTP before any Redis authorization.
+/// Capture the initial provider request before any tool calls.
 async fn capture_request(mut req: AiRequest) -> serde_json::Value {
     let (dir, listener) = loopback_provider().await;
     let db_path = dir.path().join("app.sqlite3");

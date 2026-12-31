@@ -174,9 +174,6 @@ export function createDispatch(host: Host) {
         return { ...m, tools };
       }
       case "agentModeEnabled":
-        // Native cleared grants without cancelling this run. Mirror that change
-        // on the originating conversation even if another chat is selected.
-        void targets.revoke(t.job.sessionId, undefined, "local");
         update(t.job.sessionId, { mode: "agent" });
         break;
       case "targetSwitched": {
@@ -193,7 +190,6 @@ export function createDispatch(host: Host) {
         void bindTarget(t, event.bindingId, event.target);
         break;
       case "agentMode":
-      case "authorize":
       case "approve":
       case "budget":
       case "history":
@@ -269,7 +265,6 @@ export function createDispatch(host: Host) {
         t.pendingTarget = undefined;
       }
       publish(t, { event: undefined });
-      void targets.revoke(sid, undefined, "once");
     }
     if (t.approved && reply.status !== "done") {
       reply = consume(t, reply, {
@@ -539,9 +534,10 @@ export function createDispatch(host: Host) {
     const run = t.runId;
     try {
       if (
-        event.type === "agentMode" &&
-        session.mode === "ask" &&
-        (answer === "deny" || answer === "agent")
+        (event.type === "agentMode" &&
+          session.mode === "ask" &&
+          (answer === "deny" || answer === "agent")) ||
+        (event.type === "history" && (answer === "once" || answer === "deny"))
       ) {
         publish(t, { event: undefined });
         await client.authorize(run, requestId, answer);
@@ -551,27 +547,11 @@ export function createDispatch(host: Host) {
         typeof answer === "boolean"
       ) {
         publish(t, { event: undefined });
-        if (answer && event.tool.risk !== "read") t.approved = event.tool;
+        if (answer) t.approved = event.tool;
         await client.approve(run, requestId, answer);
       } else if (event.type === "budget" && answer === "resume") {
         publish(t, { event: undefined });
         await client.resume(run, requestId);
-      } else if (
-        (event.type === "authorize" || event.type === "history") &&
-        typeof answer === "string" &&
-        answer !== "resume" &&
-        answer !== "agent" &&
-        !(event.type === "history" && answer === "session")
-      ) {
-        publish(t, { event: undefined });
-        await client.authorize(run, requestId, answer);
-        if (
-          event.type === "authorize" &&
-          answer !== "deny" &&
-          !t.stopped &&
-          t.runId === run
-        )
-          targets.grant(sid, event.targetId, answer === "once");
       }
     } catch (cause) {
       if (!t.stopped && t.runId === run) {
