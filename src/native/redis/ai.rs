@@ -115,7 +115,7 @@ impl AgentSession {
     }
 
     // Own exactly the inputs that cross onto the Redis runtime so a queued
-    // read need not borrow the agent's grant table or its tool event.
+    // read need not borrow the agent's targets or its tool event.
     pub(crate) fn read(
         &self,
         argv: &[String],

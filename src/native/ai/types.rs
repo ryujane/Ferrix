@@ -459,10 +459,6 @@ pub(crate) enum AiEvent {
     Tool {
         tool: AiTool,
     },
-    Authorize {
-        request_id: String,
-        target_id: String,
-    },
     History {
         request_id: String,
         provider_id: String,
@@ -518,13 +514,13 @@ mod tests {
 
     #[test]
     fn events_preserve_request_identity_and_omit_missing_metrics() {
-        let event = AiEvent::Authorize {
-            request_id: "read".into(),
-            target_id: "db".into(),
+        let event = AiEvent::History {
+            request_id: "share".into(),
+            provider_id: "provider".into(),
         };
         assert_eq!(
             to_value(event).unwrap(),
-            json!({"type":"authorize","requestId":"read","targetId":"db"})
+            json!({"type":"history","requestId":"share","providerId":"provider"})
         );
         assert_eq!(to_value(AiEvent::Done).unwrap(), json!({"type":"done"}));
         let mut stats = AiStats::default();

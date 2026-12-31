@@ -108,38 +108,19 @@ pub(super) async fn execute(
     } else {
         Vec::new()
     };
-    let mut context_declined = false;
     for ctx in request
         .messages
         .iter()
         .flat_map(|m| m.context.iter().flatten())
     {
-        if let Some(id) = &ctx.target_id
-            && !agent.authorize(id).await?
-        {
-            context_declined = true;
-        }
-    }
-    if context_declined {
-        for contexts in request
-            .messages
-            .iter_mut()
-            .filter_map(|m| m.context.as_mut())
-        {
-            contexts.retain(|ctx| {
-                ctx.target_id
-                    .as_ref()
-                    .is_none_or(|id| !agent.denials.read_blocked(&agent.targets[id].session))
-            });
+        if let Some(id) = &ctx.target_id {
+            agent.target(id)?;
         }
     }
     let mut routes = Routes::new(&request.targets);
     let mut system = prepare(&mut request, &prefs, &model, &agent.redactor, &routes)?;
     if history_declined {
         system.push_str("\nThe user declined to share earlier conversation history. Answer using only the current request. Do not ask again this turn.");
-    }
-    if context_declined {
-        system.push_str("\nThe user denied Redis access for attached context. That context was withheld. Do not seek it through another tool. Answer using the available information.");
     }
     let base_len = system.len();
     let mut agent_declined = false;
@@ -326,6 +307,7 @@ const TOOL_GUIDANCE: &str = "For live work, use the available tools to complete 
     Never repeat an unchanged failure, bypass a restriction or ask again after a refusal. If blocked, explain what remains undone and answer from available evidence.";
 
 const REDIS_GUIDANCE: &str = "Reuse a matching selected targetId. Prefer dedicated tools and use redis_read for other known reads. \
+    Run requested reads directly on selected targets. Reads need no user approval. Every write or command with unknown effects requires separate approval in Agent. \
     Pass argv as separate string tokens, including numbers. Group independent reads and wait for their results before dependent work.\n\
     Start with the cheapest useful check. Inspect type, size and TTL before fetching unfamiliar or large values. \
     Use bounded ranges or redis_scan_keys instead of KEYS. Follow cursors only as needed. An empty page with a nonzero cursor is inconclusive. \

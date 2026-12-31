@@ -205,7 +205,6 @@ export function createAiState(
     const s = ensure();
     if (!editable(s)) return;
     if (!model({ ...s, providerId, model: name })) return void fail("model");
-    if (s.providerId !== providerId) void targets.revoke(s.id);
     update(s.id, { providerId, model: name });
   }
 
@@ -222,11 +221,7 @@ export function createAiState(
       const affected = history
         .sessions()
         .filter((s) => s.providerId === providerId);
-      await Promise.all(
-        affected.map((s) =>
-          Promise.all([dispatch.stop(s.id, true), targets.revoke(s.id)]),
-        ),
-      );
+      await Promise.all(affected.map((s) => dispatch.stop(s.id, true)));
       return await history.settings(action);
     } finally {
       changing.delete(providerId);
@@ -265,7 +260,7 @@ export function createAiState(
     dispatch.submit(s, { text, attachments: [], targetId, command: argv });
   }
 
-  // Branches inherit the captured connection choices, never their permissions.
+  // Rebind only the targets still live in the original conversation.
   function fork(
     s: AiSession,
     length: number,
@@ -401,7 +396,6 @@ export function createAiState(
     setMode(mode) {
       const s = ensure();
       if (!editable(s)) return;
-      if (s.mode !== mode) void targets.revoke(s.id);
       update(s.id, { mode });
     },
     setInstructions: (instructions) => update(ensure().id, { instructions }),
@@ -418,12 +412,6 @@ export function createAiState(
     unbind,
     target,
     bound: (tid) => targets.bound(selected(), tid),
-    authorized: (tid) => !!targets.lookup(selected(), tid)?.authorized,
-    revoke(tid) {
-      if (!target(tid)) return;
-      void dispatch.stop(selected());
-      void targets.revoke(selected(), tid);
-    },
     setDraft: (text) => history.draft(ensure().id, text),
     quick(prompt, attachments = []) {
       options.openPanel();

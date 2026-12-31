@@ -31,7 +31,7 @@ function Fixture() {
     createdAt: 1,
     status: "done",
     content:
-      "## Example\n\n|A|B|\n|-|-|\n|1|2|\n\n```redis\nGET demo\n```\n\n![alt](https://example.invalid/image.png)",
+      "## Example\n\n|A|B|\n|-|-|\n|1|2|\n\n```redis\nSET demo 42\n```\n\n![alt](https://example.invalid/image.png)",
     tools: [
       {
         id: "t",
@@ -122,9 +122,7 @@ function Fixture() {
   const ai = {
     current: () => ({
       id: "chat",
-      mode: run()?.event?.type === "authorize" || run()?.event?.type === "agentMode"
-        ? "ask"
-        : "agent",
+      mode: run()?.event?.type === "agentMode" ? "ask" : "agent",
       providerId: "Example",
       model: "fixture",
       targets: run()?.event?.type === "agentMode" ? [] : [target],
@@ -156,7 +154,7 @@ function Fixture() {
             id: "review",
             targetId: id,
             command: text,
-            risk: "unknown",
+            risk: "write",
             status: "pending",
             name: "redis",
             before: '{"pttlMs":42}',
@@ -252,29 +250,6 @@ function Fixture() {
             }
           >
             <Text>History</Text>
-          </Button>
-          <Button
-            testID="authorize"
-            onPress={() => {
-              messages.set([{
-                ...reply,
-                content: "",
-                tools: [{
-                  id: "selected", name: "switch_connection", targetId: "", command: "",
-                  status: "done", result: "Demo · DB 2",
-                }],
-              }]);
-              run.set({
-                purpose: "chat",
-                event: {
-                  type: "authorize",
-                  targetId: target.id,
-                  requestId: "read",
-                },
-              });
-            }}
-          >
-            <Text>Read</Text>
           </Button>
         </View>
         <Text>{output()}</Text>
