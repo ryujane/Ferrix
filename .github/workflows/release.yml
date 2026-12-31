@@ -41,10 +41,22 @@ jobs:
             target: windows
             platform: windows-x86_64
             extension: zip
+          - runner: windows-11-arm
+            target: windows
+            platform: windows-aarch64
+            extension: zip
           - runner: ubuntu-24.04
             target: linux
             platform: linux-x86_64
             extension: tar.gz
+            appimagetool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+            runtime_sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+          - runner: ubuntu-24.04-arm
+            target: linux
+            platform: linux-aarch64
+            extension: tar.gz
+            appimagetool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+            runtime_sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
 
     steps:
       - uses: actions/checkout@v7
@@ -66,8 +78,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libclang-dev dpkg-dev libgtk-4-dev libwebkitgtk-6.0-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          sudo apt-get install -y clang libclang-dev dpkg-dev desktop-file-utils file squashfs-tools \
+            libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - name: Configure Windows build tools
         if: runner.os == 'Windows'
@@ -79,13 +91,40 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
 
-      - name: Build desktop archive
+      - name: Install AppImage tools
+        if: runner.os == 'Linux'
+        working-directory: ${{ runner.temp }}
+        env:
+          TOOL_SHA256: ${{ matrix.appimagetool_sha256 }}
+          RUNTIME_SHA256: ${{ matrix.runtime_sha256 }}
+        run: |
+          arch=${PLATFORM#linux-}
+          curl -fsSL --retry 3 -o appimagetool.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage"
+          curl -fsSL --retry 3 -o runtime \
+            "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch"
+          printf '%s  %s\n' "$TOOL_SHA256" appimagetool.AppImage "$RUNTIME_SHA256" runtime | sha256sum -c -
+
+          # Pin the runtime embedded in Ferrix instead of downloading it during packaging.
+          cat > appimagetool <<'EOF'
+          #!/usr/bin/env bash
+          exec "$RUNNER_TEMP/appimagetool.AppImage" --runtime-file "$RUNNER_TEMP/runtime" "$@"
+          EOF
+          chmod +x appimagetool appimagetool.AppImage
+          echo "NSH_APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
+
+      - name: Build desktop packages
         env:
           TARGET: ${{ matrix.target }}
           EXTENSION: ${{ matrix.extension }}
         run: |
           nsh --version
-          nsh package --target "$TARGET"
+          if [[ $TARGET == linux ]]; then
+            nsh package --target linux --format rpm
+            nsh package --target linux --format appimage
+          else
+            nsh package --target "$TARGET"
+          fi
           archive=".nsh/out/Ferrix-${GITHUB_REF_NAME#v}-$PLATFORM.$EXTENSION"
           if [[ ! -s $archive ]]; then
             echo "::error::Missing release archive $archive"
@@ -110,11 +149,15 @@ jobs:
           fi
           cp "$installer" ".nsh/release-assets/Ferrix-${GITHUB_REF_NAME#v}-$PLATFORM-setup.exe"
 
-      - name: Build Linux DEB
+      - name: Build DEB and collect Linux packages
         if: runner.os == 'Linux'
         run: |
-          bash .github/scripts/package-deb.sh .nsh/out/Ferrix "${GITHUB_REF_NAME#v}" \
-            ".nsh/release-assets/Ferrix-${GITHUB_REF_NAME#v}-$PLATFORM.deb"
+          version=${GITHUB_REF_NAME#v}
+          arch=${PLATFORM#linux-}
+          prefix=".nsh/release-assets/Ferrix-$version-$PLATFORM"
+          bash .github/scripts/package-deb.sh .nsh/out/Ferrix "$version" "$prefix.deb"
+          mv ".nsh/out/ferrix-$version-1.$arch.rpm" "$prefix.rpm"
+          mv ".nsh/out/Ferrix-$arch.AppImage" "$prefix.AppImage"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -154,8 +197,15 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           prefix=".nsh/release/Ferrix-${tag#v}"
-          archives=("$prefix"-{macos-aarch64.tar.gz,macos-x86_64.tar.gz,windows-x86_64.zip,linux-x86_64.tar.gz})
-          installers=("$prefix"-{macos-aarch64.dmg,macos-x86_64.dmg,windows-x86_64-setup.exe,linux-x86_64.deb})
+          archives=(
+            "$prefix"-{macos,linux}-{aarch64,x86_64}.tar.gz
+            "$prefix"-windows-{aarch64,x86_64}.zip
+          )
+          installers=(
+            "$prefix"-macos-{aarch64,x86_64}.dmg
+            "$prefix"-windows-{aarch64,x86_64}-setup.exe
+            "$prefix"-linux-{aarch64,x86_64}.{deb,rpm,AppImage}
+          )
           for asset in "${archives[@]}" "${installers[@]}"; do
             if [[ ! -s $asset ]]; then
               echo "::error::Missing release asset $asset"

@@ -6,6 +6,10 @@ Ferrix 是一个原生 Redis 桌面客户端，面向 macOS、Windows 和 Linux�
 
 Ferrix 支持 Redis 单机、集群和 Sentinel 连接。工作区可以调整大小，提供深色和浅色主题、键搜索、多标签页、可折叠的 JSON 编辑器和 Redis 控制台。
 
+## 下载
+
+[GitHub Releases](https://github.com/ryujane/Ferrix/releases) 提供 macOS（DMG）、Windows（安装程序或 ZIP）和 Linux（DEB、RPM、AppImage 或 tar.gz）版本，均支持 x86_64 和 ARM64（`aarch64`）。Linux 的 AppImage 依赖系统安装的 GTK 4.14 或更高版本和 WebKitGTK 6.0。首次运行前，执行 `chmod +x Ferrix-*.AppImage` 添加执行权限。
+
 ## 截图
 
 ### 连接中心

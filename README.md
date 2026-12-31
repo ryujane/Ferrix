@@ -10,6 +10,10 @@ Ferrix connects to standalone Redis servers, clusters, and Sentinel deployments.
 The resizable workspace offers dark and light themes, key search, tabs, a
 folding JSON editor, and a Redis console.
 
+## Downloads
+
+[GitHub Releases](https://github.com/ryujane/Ferrix/releases) provides builds for x86_64 and ARM64 (`aarch64`) on macOS (DMG), Windows (installer or ZIP), and Linux (DEB, RPM, AppImage, or tar.gz). On Linux, the AppImage needs GTK 4.14 or later and WebKitGTK 6.0 installed. Make the downloaded AppImage executable with `chmod +x Ferrix-*.AppImage` before running it.
+
 ## Screenshots
 
 ### Connections
