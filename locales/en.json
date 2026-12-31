@@ -344,7 +344,11 @@
   "theme": {
     "system": "System",
     "dark": "Dark",
-    "light": "Light"
+    "light": "Light",
+    "switchTo": {
+      "dark": "Switch to dark theme",
+      "light": "Switch to light theme"
+    }
   },
   "settings": {
     "title": "Preferences",
@@ -1051,8 +1055,6 @@
   },
   "ai": {
     "shell": {
-      "running": "%{count} running",
-      "pending": "%{count} awaiting confirmation",
       "resize": "Resize the AI assistant panel",
       "widthError": "Could not load or save the AI panel width.",
       "description": "Configure providers, models, instructions and usage tracking.",

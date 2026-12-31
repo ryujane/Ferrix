@@ -344,7 +344,11 @@
   "theme": {
     "system": "系统",
     "dark": "深色",
-    "light": "浅色"
+    "light": "浅色",
+    "switchTo": {
+      "dark": "切换到深色主题",
+      "light": "切换到浅色主题"
+    }
   },
   "settings": {
     "title": "首选项",
@@ -1051,8 +1055,6 @@
   },
   "ai": {
     "shell": {
-      "running": "%{count} 项运行中",
-      "pending": "%{count} 项待确认",
       "resize": "调整 AI 助手面板宽度",
       "widthError": "无法读取或保存 AI 面板宽度。",
       "description": "配置服务商、模型和系统指令，查看用量统计。",
