@@ -2,7 +2,7 @@
 export type AiMode = "ask" | "agent";
 export type AiProtocol = "openai" | "responses" | "anthropic";
 export type AiAuth = "bearer" | "x-api-key" | "none";
-export type AiScope = "once" | "session" | "deny";
+export type AiScope = "once" | "deny";
 
 export type AiCapability = "auto" | "yes" | "no";
 
@@ -179,7 +179,7 @@ export interface AiUsagePoint {
   cacheTokens: number | null;
 }
 
-// Metadata only. Live Redis handles and authority never survive a reload.
+// Metadata only. Live Redis handles never survive a reload.
 export interface AiTarget {
   id: string;
   connectionId: string;
@@ -317,13 +317,16 @@ export type AiEvent =
   | { type: "delta" | "reasoning"; text: string }
   | { type: "usage"; usage: AiUsage; cost?: number }
   | { type: "tool"; tool: AiTool }
-  | { type: "authorize"; requestId: string; targetId: string }
   | { type: "history"; requestId: string; providerId: string }
   | { type: "agentMode"; requestId: string; reason: string }
   | { type: "agentModeEnabled" }
   | { type: "bindTarget"; bindingId: string; target: AiTarget }
   | { type: "targetSwitched" }
-  | { type: "approve"; requestId: string; tool: AiTool }
+  | {
+      type: "approve";
+      requestId: string;
+      tool: AiTool & { risk: "write" | "unknown" };
+    }
   | { type: "budget"; requestId: string; reason: string }
   | { type: "error"; code: string; message: string }
   | { type: "done" | "cancelled" };

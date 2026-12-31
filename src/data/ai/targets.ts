@@ -9,8 +9,6 @@ type Binding = {
   handle: Parameters<typeof aiClient.bind>[2];
   target: AiTarget;
   ready: boolean;
-  authorized: boolean;
-  once: boolean;
   pending?: Promise<void>;
 };
 
@@ -68,8 +66,6 @@ export function createTargets(
       target,
       handle: connection.session,
       ready: false,
-      authorized: false,
-      once: false,
     };
     bindings.set([...bindings(), entry]);
     entry.pending = client
@@ -104,43 +100,11 @@ export function createTargets(
     return task.catch(failed);
   }
 
-  function grant(sessionId: string, targetId: string, once: boolean) {
-    const entry = lookup(sessionId, targetId);
-    if (!entry?.ready) return;
-    entry.authorized = true;
-    entry.once = once;
-    bindings.set([...bindings()]);
-  }
-
-  function revoke(
-    sessionId: string,
-    targetId?: string,
-    scope: "all" | "once" | "local" = "all",
-  ) {
-    const pending = [];
-    for (const entry of bindings()) {
-      if (
-        entry.sessionId !== sessionId ||
-        (targetId && entry.target.id !== targetId)
-      )
-        continue;
-      if (scope === "once" && !entry.once) continue;
-      entry.authorized = false;
-      entry.once = false;
-      if (scope === "all")
-        pending.push(client.revoke(sessionId, entry.target.id).catch(failed));
-    }
-    bindings.set([...bindings()]);
-    return Promise.all(pending);
-  }
-
   return {
     describe,
     bind,
     lookup,
     forget,
-    grant,
-    revoke,
     bound: (sessionId: string, targetId: string) =>
       !!lookup(sessionId, targetId)?.ready,
     pending: (s: AiSession) =>

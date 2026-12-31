@@ -167,22 +167,9 @@ export function TargetPicker(props: {
                     {target().name} · DB{target().database}
                   </Text>
                   <Text class="text-(--text-size-11) text-steel">
-                    {p(
-                      !ai.bound(target().id)
-                        ? "offline"
-                        : ai.authorized(target().id)
-                          ? "authorized"
-                          : "bound",
-                    )}
+                    {p(ai.bound(target().id) ? "bound" : "offline")}
                   </Text>
                 </View>
-                <If when={ai.authorized(target().id)}>
-                  <IconButton
-                    icon="shield"
-                    label={p("revoke")}
-                    onPress={() => ai.revoke(target().id)}
-                  />
-                </If>
                 <IconButton
                   testID={`ai-target-remove-${target().id}`}
                   icon="close"

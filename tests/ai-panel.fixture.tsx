@@ -106,7 +106,6 @@ function Fixture() {
     }),
     connections: () => connections,
     bound: (id: string) => targets().some((target) => target.id === id),
-    authorized: () => false,
     bind(connectionId: string, database: number) {
       const name = connections.find((c) => c.id === connectionId)!.name;
       targets.set([
