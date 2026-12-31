@@ -582,24 +582,12 @@ test("AI settings save prompt templates independently", async () => {
 
 test("AI settings never import a picked file before confirmation", async () => {
   const app = await fixture();
-  // NSH 0.9 only intercepts the platform picker on the headless driver.
-  let supportsOnPick = true;
-  try {
-    app.picks();
-  } catch (error) {
-    if ((error as { code?: string }).code !== "ERR_NSH_TEST_UNSUPPORTED")
-      throw error;
-    supportsOnPick = false;
-  }
-  if (supportsOnPick) {
-    app.onPick(() => [
-      {
-        name: "settings.json",
-        data: new TextEncoder().encode('{"version":1,"providers":[]}'),
-      },
-    ]);
-    await app.press("fixture-on-pick");
-  }
+  app.onPick(() => [
+    {
+      name: "settings.json",
+      data: new TextEncoder().encode('{"version":1,"providers":[]}'),
+    },
+  ]);
   await app.press("ai-section-transfer");
   await app.press("ai-import");
   await app.waitUntil(() => app.enabled("ai-import"));
@@ -609,6 +597,6 @@ test("AI settings never import a picked file before confirmation", async () => {
   await app.press("ai-import");
   await app.waitFor("imported");
   expect(app.dialogs().length).toBe(2);
-  if (supportsOnPick) expect(app.picks().length).toBe(2);
+  expect(app.picks().length).toBe(2);
   expect(app.texts()).toContain("imported");
 });

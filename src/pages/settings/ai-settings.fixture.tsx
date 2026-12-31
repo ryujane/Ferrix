@@ -1,4 +1,4 @@
-import { mount, type PickerModule, signal, Text, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Action } from "../../components/action";
 import { ToastProvider } from "../../components/toast";
 import {
@@ -13,23 +13,6 @@ import { newModel, newProvider } from "./ai-draft";
 import { AiSettings } from "./ai-settings";
 
 const config = '{"version":1,"providers":[]}';
-// NSH 0.9 AppKit always opens a real file chooser. Substitute only its result.
-const fixturePicker: Pick<PickerModule, "pickFiles"> = {
-  async pickFiles() {
-    const file = new File([config], "settings.json", {
-      type: "application/json",
-    });
-    return [
-      {
-        file,
-        name: file.name,
-        type: file.type,
-        size: file.size,
-        status: "read",
-      },
-    ];
-  },
-};
 
 // Only record presence/absence. No test reaches the network or a real vault.
 function Fixture() {
@@ -47,7 +30,6 @@ function Fixture() {
   const providers = signal<AiProvider[]>([original, local]);
   const locked = signal(false);
   let lockOnTest = false;
-  const useOnPick = signal(false);
   const preferences = signal(defaultAiPreferences);
   const result = signal("idle");
   const catalogs = new Map<string, DiscoveredModel[]>();
@@ -182,7 +164,6 @@ function Fixture() {
     <View class="flex-1">
       <AiSettings
         ai={ai}
-        picker={useOnPick() ? undefined : fixturePicker}
         onUnlock={() => {
           result.set("unlock requested");
           locked.set(false);
@@ -201,11 +182,6 @@ function Fixture() {
         onPress={() => {
           offline = true;
         }}
-      />
-      <Action
-        testID="fixture-on-pick"
-        label="Use test picker"
-        onPress={() => useOnPick.set(true)}
       />
       <Action
         testID="fixture-lock-on-test"

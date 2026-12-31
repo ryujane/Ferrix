@@ -265,6 +265,8 @@ export function SettingsPage(props: {
   });
   const formDraft = signal<PreferencesDocument>();
   const jsonDraft = signal<string>();
+  // A controlled input must keep intermediate text such as an empty COUNT.
+  const scanCountText = signal<string>();
   const draft = computed(() => formDraft() ?? savedDocument());
   const json = computed(() => jsonDraft() ?? JSON.stringify(draft(), null, 2));
   const category = signal<Category>("general"),
@@ -288,6 +290,11 @@ export function SettingsPage(props: {
         : JSON.stringify(draft()) !== JSON.stringify(savedDocument())),
   );
 
+  function replaceDraft(next?: PreferencesDocument) {
+    formDraft.set(next);
+    jsonDraft.set(undefined);
+    scanCountText.set(undefined);
+  }
   function update<K extends keyof PreferencesDocument>(
     key: K,
     value: PreferencesDocument[K],
@@ -314,8 +321,7 @@ export function SettingsPage(props: {
     } else {
       try {
         if (jsonDraft() !== undefined || formDraft() !== undefined) {
-          formDraft.set(parsePreferencesDocument(json()));
-          jsonDraft.set(undefined);
+          replaceDraft(parsePreferencesDocument(json()));
         }
         mode.set("form");
         category.set("general");
@@ -362,8 +368,7 @@ export function SettingsPage(props: {
     });
   });
   function clearDraft() {
-    formDraft.set(undefined);
-    jsonDraft.set(undefined);
+    replaceDraft();
     saveFailed.set(false);
   }
   function cancel() {
@@ -376,8 +381,7 @@ export function SettingsPage(props: {
       language: "system",
       ...defaultPreferences,
     };
-    formDraft.set(next);
-    jsonDraft.set(undefined);
+    replaceDraft(next);
     saveFailed.set(false);
     notify("settings.defaultsRestored");
   }
@@ -945,11 +949,12 @@ export function SettingsPage(props: {
                         <Input
                           testID="settings-scanCount"
                           accessibilityLabel={t("settings.scanCount")}
-                          value={String(draft().scanCount)}
+                          value={scanCountText() ?? String(draft().scanCount)}
                           keyboardType="number-pad"
-                          onChange={({ value }) =>
-                            update("scanCount", Number(value))
-                          }
+                          onChange={({ value }) => {
+                            scanCountText.set(value);
+                            update("scanCount", Number(value));
+                          }}
                           class="w-24 h-9 rounded border border-border bg-inset px-3 text-(--text-size-12)/(--line-height-16) text-foreground font-mono"
                         />
                         <Text class="text-(--text-size-10) font-mono text-faint">
