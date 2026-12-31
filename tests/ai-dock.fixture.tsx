@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, setColorScheme, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Button, Input } from "nsh/base";
 import { AiDock, createAiDock } from "../src/ai-dock";
@@ -13,10 +13,10 @@ function Fixture() {
     <View class="flex-1">
       <TitleBar
         aiOpen={dock.visible()}
-        aiRunning={2}
-        aiPending={1}
         aiShortcut={shortcut()}
         onToggleAi={dock.toggle}
+        onThemeChange={setColorScheme}
+        onSettings={dock.close}
       />
       <View class="relative flex-1 flex-row">
         <View class="flex-1 min-w-0" testID="workspace">

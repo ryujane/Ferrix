@@ -10,13 +10,26 @@ import {
 
 const options = { width: 1200, height: 680, platform: "macos" as const };
 
+test("title bar switches themes in both directions and opens settings", async () => {
+  const app = await open("../app.tsx", {
+    ...options, storage: { "ferrix.language": "en" },
+  });
+  await app.waitFor("theme-switcher");
+  expect(app.accessibility("theme-switcher")?.label).toBe("Switch to light theme");
+  await app.press("theme-switcher");
+  expect(app.viewStyle("title-bar")?.backgroundColor).toBe(theme.cssVars.light.chrome + "ff");
+  expect(app.accessibility("theme-switcher")?.label).toBe("Switch to dark theme");
+  await app.press("theme-switcher");
+  expect(app.viewStyle("title-bar")?.backgroundColor).toBe(theme.cssVars.dark.chrome + "ff");
+  await app.press("title-settings");
+  await app.waitFor("settings-page");
+});
+
 test("AI dock pushes content, retains the draft and saves the resized width", async () => {
   const app = await open("./ai-dock.fixture.tsx", options);
   expect(app.layout("workspace")?.width).toBe(1200);
-  expect(app.accessibility("ai-toggle")?.label).toContain("AI assistant");
   expect(app.viewStyle("title-bar")?.backgroundColor).toBe(theme.cssVars.dark.chrome + "ff");
-  expect(app.count("ai-running")).toBe(1);
-  expect(app.count("ai-pending")).toBe(1);
+  expect(app.accessibility("ai-toggle")?.label).toContain("AI assistant");
   await app.press("ai-toggle");
   expect(app.layout("workspace")?.width).toBe(800);
   expect(app.accessibility("ai-resize")?.role).toBe("splitter");

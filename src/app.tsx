@@ -193,10 +193,9 @@ function Application() {
     <View class="flex-1 bg-chrome font-sans text-(--text-size-14)">
       <TitleBar
         aiOpen={dock.visible()}
-        aiRunning={ai.running()}
-        aiPending={ai.pending()}
         aiShortcut={preferences.value().aiShortcuts.toggle}
         onToggleAi={dock.toggle}
+        onSettings={() => navigate("settings")}
         onThemeChange={(theme) => {
           void preferences.setTheme(theme);
         }}
