@@ -267,6 +267,7 @@
     "run": "Run",
     "ping": "Check connection latency",
     "resizeKeys": "Resize key explorer",
+    "resizeColumn": "Resize %{name} column",
     "openTab": "Open %{name}",
     "closeTab": "Close %{name}",
     "closeOthers": "Close others",

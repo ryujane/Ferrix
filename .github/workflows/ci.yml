@@ -22,7 +22,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
       CARGO_INCREMENTAL: '0'
-      NSH_VERSION: "0.11"
+      NSH_VERSION: "0.12"
 
     steps:
       - uses: actions/checkout@v7

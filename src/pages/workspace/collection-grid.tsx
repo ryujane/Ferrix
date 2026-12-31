@@ -2,6 +2,7 @@ import {
   computed,
   effect,
   keymap,
+  linkedSignal,
   List,
   Scroll,
   signal,
@@ -16,6 +17,7 @@ import {
 import type { ScrollbarTheme } from "nsh/base";
 import { fonts } from "../../fonts";
 import { useClipboardCopy } from "../../utils/clipboard";
+import { scheduleWorkspaceAction } from "./workspace-state";
 import { workspaceT as w } from "./workspace-text";
 
 const ROW_HEIGHT = 42;
@@ -143,6 +145,7 @@ function GridColumns<Key extends string>(props: {
 
 function ColumnResize(props: {
   testID: string;
+  title: string;
   width: number;
   onResize: (width: number) => void;
 }) {
@@ -162,6 +165,8 @@ function ColumnResize(props: {
   return (
     <View
       testID={props.testID}
+      role="splitter"
+      accessibilityLabel={w("resizeColumn", { name: props.title })}
       focusable={false}
       class={`absolute inset-y-0 right-0 w-2 items-end cursor-col-resize group ${dragging() ? "bg-primary/10" : ""}`}
       onStartShouldSetResponder={() => true}
@@ -216,8 +221,15 @@ export function CollectionGrid<Row, Key extends string>(props: {
   const viewport = signal(800);
   const listHeight = signal(0);
   const list = signal<ListRef>();
-  const widths = signal<Partial<Record<Key, number>>>({});
-  const selection = signal<Selection<Key>>();
+  const tabId = computed(() => props.tabId);
+  const widths = linkedSignal<Partial<Record<Key, number>>>(() => {
+    tabId();
+    return {};
+  });
+  const selection = linkedSignal<Selection<Key> | undefined>(() => {
+    tabId();
+    return undefined;
+  });
   const focused = signal(false);
   const layout = computed(() =>
     placeColumns(props.columns, widths(), viewport(), props.actionsWidth),
@@ -225,7 +237,10 @@ export function CollectionGrid<Row, Key extends string>(props: {
   const maxScroll = computed(
     () => layout().contentWidth - layout().viewportWidth,
   );
-  const scrollLeft = signal(0);
+  const scrollLeft = linkedSignal(() => {
+    tabId();
+    return 0;
+  });
   const copy = useClipboardCopy();
   let grid: ViewRef | undefined;
   let horizontal: ScrollRef | undefined;
@@ -251,24 +266,21 @@ export function CollectionGrid<Row, Key extends string>(props: {
 
   effect(() => {
     const limit = maxScroll();
-    if (limit === 0) {
-      scrollLeft.set(0);
-      horizontal = undefined;
-    } else if (scrollLeft() > limit) scrollHorizontally(limit);
+    if (!limit) horizontal = undefined;
+    if (scrollLeft() > limit)
+      return scheduleWorkspaceAction(() => scrollHorizontally(limit));
   });
-  let tab = props.tabId;
+  let tab = tabId();
   effect(() => {
-    if (tab === props.tabId) return;
-    tab = props.tabId;
-    selection.set(undefined);
-    widths.set({});
-    scrollHorizontally(0);
+    if (tab === tabId()) return;
+    tab = tabId();
+    horizontal?.scrollTo({ x: 0, animated: false });
     list()?.scrollToOffset({ offset: 0, animated: false });
   });
   effect(() => {
     const current = selection();
     if (current && !props.rows.some((row) => props.rowKey(row) === current.row))
-      selection.set(undefined);
+      return scheduleWorkspaceAction(() => selection.set(undefined));
   });
 
   async function revealRow(next: Selection<Key>) {
@@ -311,9 +323,11 @@ export function CollectionGrid<Row, Key extends string>(props: {
       (row) => props.rowKey(row) === request.row,
     );
     if (index < 0) return;
-    revealed = request;
-    view.scrollToIndex({ index, animated: false });
-    revealColumn(request.column);
+    return scheduleWorkspaceAction(() => {
+      revealed = request;
+      view.scrollToIndex({ index, animated: false });
+      revealColumn(request.column);
+    });
   });
 
   function resize(column: PlacedColumn<Key>, width: number) {
@@ -480,6 +494,7 @@ export function CollectionGrid<Row, Key extends string>(props: {
               </Text>
               <ColumnResize
                 testID={`${props.testID}-resize-${column().key}`}
+                title={column().title}
                 width={column().width}
                 onResize={(width) => resize(column(), width)}
               />

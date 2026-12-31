@@ -1,5 +1,46 @@
 import { expect, open, test } from "nsh/test";
 
+test("SCAN count keeps an empty draft until a valid count is saved", async () => {
+  const app = await open("./settings-target.fixture.tsx", {
+    platform: "macos",
+    width: 1100,
+    height: 850,
+  });
+  await app.press("settings-category-browser");
+  await app.clear("settings-scanCount");
+  await app.press("settings-save");
+  await app.waitFor("settings-notice");
+  expect(app.value("settings-scanCount")).toBe("");
+  expect(app.storage()["ferrix.preferences"]).toBe(undefined);
+  await app.press("settings-category-advanced");
+  await app.press("settings-category-browser");
+  expect(app.value("settings-scanCount")).toBe("");
+  await app.type("settings-scanCount", "01234");
+  expect(app.value("settings-scanCount")).toBe("01234");
+  await app.press("settings-save");
+  await app.waitUntil(() => app.value("settings-scanCount") === "1234");
+  expect(JSON.parse(app.storage()["ferrix.preferences"]).scanCount).toBe(1234);
+});
+
+test("SCAN count preserves leading zeros across JSON preview until save", async () => {
+  const app = await open("./settings-target.fixture.tsx", {
+    platform: "macos",
+    width: 1100,
+    height: 850,
+  });
+  await app.press("settings-category-browser");
+  const saved = app.value("settings-scanCount");
+  await app.clear("settings-scanCount");
+  await app.type("settings-scanCount", `0${saved}`);
+  await app.press("settings-category-advanced");
+  await app.press("settings-category-browser");
+  expect(app.value("settings-scanCount")).toBe(`0${saved}`);
+  expect(app.enabled("settings-save")).toBe(true);
+  await app.press("settings-save");
+  await app.waitUntil(() => app.value("settings-scanCount") === saved);
+  expect(app.enabled("settings-save")).toBe(false);
+});
+
 test("AI unlock clears the settings filter and bypasses an invalid JSON draft", async () => {
   const app = await open("./settings-target.fixture.tsx", {
     platform: "macos",

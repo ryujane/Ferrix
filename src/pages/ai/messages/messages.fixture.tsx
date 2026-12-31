@@ -1,4 +1,4 @@
-import { mount, signal, Text, View, type PickerModule } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Button, Input } from "nsh/base";
 import { ToastProvider } from "../../../components/toast";
@@ -15,17 +15,6 @@ import {
   pasteMaxSize,
 } from "../attachments";
 import { AiMessages } from "../messages";
-
-// NSH 0.9 only honors app.onPick headless. Supply just the system dialog's
-// result so both hosts exercise the same import, validation and preview.
-const picker: Pick<PickerModule, "pickFiles"> = {
-  async pickFiles() {
-    const file = new File(["key,value"], "sample.csv", { type: "text/csv" });
-    return [
-      { file, name: file.name, type: file.type, size: file.size, status: "read" },
-    ];
-  },
-};
 
 function Fixture() {
   setLocale("en");
@@ -213,12 +202,6 @@ function Fixture() {
           </Button>
           <Button testID="add" onPress={() => void addAttachment(ai)}>
             <Text>Add</Text>
-          </Button>
-          <Button
-            testID="add-fixture"
-            onPress={() => void addAttachment(ai, picker)}
-          >
-            <Text>Add fixture</Text>
           </Button>
         </View>
         <Button testID="unbind" onPress={() => bound.set(false)}>

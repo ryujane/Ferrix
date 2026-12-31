@@ -1,4 +1,4 @@
-import { computed, effect, keymap, signal, Text, View } from "nsh";
+import { computed, effect, keymap, linkedSignal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { Action } from "../../components/action";
 import { Icon } from "../../components/icon";
@@ -27,18 +27,33 @@ export function CollectionTable(props: {
   onEditRow: (rowId: string) => void;
   onDeleteRow: (rowId: string) => void;
 }) {
-  const state = props.state,
-    query = signal(""),
-    focused = signal(false);
+  const state = props.state;
+  const tabId = computed(() => props.tab.id);
+  const query = linkedSignal(() => {
+    tabId();
+    return "";
+  });
+  const focused = linkedSignal(() => {
+    tabId();
+    state.mutating();
+    return false;
+  });
   const copyToClipboard = useClipboardCopy();
   const toast = useToast();
-  const editing = signal<{
+  const editing = linkedSignal<{
     tabId: string;
     rowId: string;
     column: "identity" | "value";
     before?: string;
-  }>();
-  const reveal = signal<{ row: string; column: Column }>();
+  } | undefined>(() => {
+    tabId();
+    state.mutating();
+    return undefined;
+  });
+  const reveal = linkedSignal<{ row: string; column: Column } | undefined>(() => {
+    tabId();
+    return undefined;
+  });
   const collection = computed(() => props.tab.collection!);
   const kind = computed(() => collection().kind);
   const editable = () =>
@@ -50,22 +65,6 @@ export function CollectionTable(props: {
     !collection().loading &&
     !state.mutating() &&
     !state.switching();
-  let previousTab: string | undefined;
-  effect(() => {
-    if (props.tab.id !== previousTab) {
-      previousTab = props.tab.id;
-      query.set("");
-      editing.set(undefined);
-      focused.set(false);
-      reveal.set(undefined);
-    }
-  });
-  effect(() => {
-    if (state.mutating()) {
-      editing.set(undefined);
-      focused.set(false);
-    }
-  });
   const rows = computed(() => {
     const filter = query().trim().toLowerCase(),
       data = collection();

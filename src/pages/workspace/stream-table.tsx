@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, token, View } from "nsh";
+import { computed, linkedSignal, Text, token, View } from "nsh";
 import { Input } from "nsh/base";
 import { Action } from "../../components/action";
 import { Icon } from "../../components/icon";
@@ -22,15 +22,12 @@ export function StreamTable(props: {
   onAdd: () => void;
   onDelete: (messageId: string) => void;
 }) {
-  const query = signal("");
-  const copy = useClipboardCopy();
-  let previousTab: string | undefined;
-  effect(() => {
-    if (props.tab.id !== previousTab) {
-      previousTab = props.tab.id;
-      query.set("");
-    }
+  const tabId = computed(() => props.tab.id);
+  const query = linkedSignal(() => {
+    tabId();
+    return "";
   });
+  const copy = useClipboardCopy();
   const stream = () => props.tab.stream!;
   const writable = () =>
     props.active &&

@@ -85,6 +85,7 @@ export function AiDock(props: {
       {props.children}
       <View
         testID="ai-resize"
+        role="splitter"
         accessibilityLabel={t("ai.shell.resize")}
         focusable={false}
         class="absolute inset-y-0 left-0 w-2 cursor-col-resize group"

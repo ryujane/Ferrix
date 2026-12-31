@@ -267,6 +267,7 @@
     "run": "执行",
     "ping": "检测连接延迟",
     "resizeKeys": "调整键树宽度",
+    "resizeColumn": "调整“%{name}”列宽",
     "openTab": "打开 %{name}",
     "closeTab": "关闭 %{name}",
     "closeOthers": "关闭其他",

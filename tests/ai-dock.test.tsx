@@ -19,6 +19,7 @@ test("AI dock pushes content, retains the draft and saves the resized width", as
   expect(app.count("ai-pending")).toBe(1);
   await app.press("ai-toggle");
   expect(app.layout("workspace")?.width).toBe(800);
+  expect(app.accessibility("ai-resize")?.role).toBe("splitter");
   await app.drag("ai-resize", { x: -80 });
   expect(app.layout("workspace")?.width).toBe(720);
   expect(app.storage()["ferrix.ai.panelWidth"]).toBe("480");

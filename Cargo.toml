@@ -12,16 +12,14 @@ redis-observer = []
 native-performance = ["redis-observer"]
 
 [dependencies]
-nsh-base = "^0.11.1"
-nsh-core = "^0.11.1"
+nsh-base = "^0.12.0"
+nsh-core = "^0.12.0"
 redis = { version = "1.8.1", features = ["tokio-rustls-comp"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
-# Russh's RSA feature requires stable RSA 0.10, while NSH WebCrypto still uses
-# the release candidate. Use it to parse RSA keys and ring to sign SSH requests.
 russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2"] }
 ring = "0.17.14"
-rsa = { version = "=0.10.0-rc.19", default-features = false, features = ["encoding", "pkcs5"] }
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "pkcs5"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -52,8 +50,8 @@ tempfile = "3"
 rust-argon2 = "3"
 
 [dev-dependencies]
-nsh-bundler = "^0.11.1"
-nsh-engine = "^0.11.1"
+nsh-bundler = "^0.12.0"
+nsh-engine = "^0.12.0"
 tempfile = "3"
 rcgen = "0.14"
 serde_json = "1"
@@ -61,12 +59,12 @@ rand = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
-nsh-platform-windows = "^0.11.1"
+nsh-platform-windows = "^0.12.0"
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
-nsh-platform-macos = "^0.11.1"
+nsh-platform-macos = "^0.12.0"
 serde_json = "1"
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 security-framework = "3.7.0"

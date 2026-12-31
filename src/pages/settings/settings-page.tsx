@@ -265,6 +265,8 @@ export function SettingsPage(props: {
   });
   const formDraft = signal<PreferencesDocument>();
   const jsonDraft = signal<string>();
+  // A controlled input must keep intermediate text such as an empty COUNT.
+  const scanCountText = signal<string>();
   const draft = computed(() => formDraft() ?? savedDocument());
   const json = computed(() => jsonDraft() ?? JSON.stringify(draft(), null, 2));
   const category = signal<Category>("general"),
@@ -280,14 +282,23 @@ export function SettingsPage(props: {
   const narrow = () => width() < 760;
   const sections = categories.filter((item) => item.id !== "ai" || props.ai);
   const independent = () => category() === "ai" || category() === "credentials";
-  const dirty = computed(
-    () =>
-      saveFailed() ||
-      (mode() === "json"
-        ? json() !== JSON.stringify(savedDocument(), null, 2)
-        : JSON.stringify(draft()) !== JSON.stringify(savedDocument())),
-  );
+  const dirty = computed(() => {
+    if (saveFailed()) return true;
+    const saved = savedDocument();
+    const edited = jsonDraft();
+    if (edited !== undefined) return edited !== JSON.stringify(saved, null, 2);
+    const count = scanCountText();
+    return (
+      (count !== undefined && count !== String(saved.scanCount)) ||
+      JSON.stringify(draft()) !== JSON.stringify(saved)
+    );
+  });
 
+  function replaceDraft(next?: PreferencesDocument) {
+    formDraft.set(next);
+    jsonDraft.set(undefined);
+    scanCountText.set(undefined);
+  }
   function update<K extends keyof PreferencesDocument>(
     key: K,
     value: PreferencesDocument[K],
@@ -313,10 +324,8 @@ export function SettingsPage(props: {
       category.set("advanced");
     } else {
       try {
-        if (jsonDraft() !== undefined || formDraft() !== undefined) {
-          formDraft.set(parsePreferencesDocument(json()));
-          jsonDraft.set(undefined);
-        }
+        const edited = jsonDraft();
+        if (edited !== undefined) replaceDraft(parsePreferencesDocument(edited));
         mode.set("form");
         category.set("general");
       } catch (cause) {
@@ -362,8 +371,7 @@ export function SettingsPage(props: {
     });
   });
   function clearDraft() {
-    formDraft.set(undefined);
-    jsonDraft.set(undefined);
+    replaceDraft();
     saveFailed.set(false);
   }
   function cancel() {
@@ -376,8 +384,7 @@ export function SettingsPage(props: {
       language: "system",
       ...defaultPreferences,
     };
-    formDraft.set(next);
-    jsonDraft.set(undefined);
+    replaceDraft(next);
     saveFailed.set(false);
     notify("settings.defaultsRestored");
   }
@@ -945,11 +952,12 @@ export function SettingsPage(props: {
                         <Input
                           testID="settings-scanCount"
                           accessibilityLabel={t("settings.scanCount")}
-                          value={String(draft().scanCount)}
+                          value={scanCountText() ?? String(draft().scanCount)}
                           keyboardType="number-pad"
-                          onChange={({ value }) =>
-                            update("scanCount", Number(value))
-                          }
+                          onChange={({ value }) => {
+                            scanCountText.set(value);
+                            update("scanCount", Number(value));
+                          }}
                           class="w-24 h-9 rounded border border-border bg-inset px-3 text-(--text-size-12)/(--line-height-16) text-foreground font-mono"
                         />
                         <Text class="text-(--text-size-10) font-mono text-faint">
