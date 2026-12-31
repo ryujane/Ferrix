@@ -1,5 +1,6 @@
 import {
   cleanup,
+  computed,
   effect,
   keymap,
   signal,
@@ -57,8 +58,9 @@ export function ConnectionHubPage(props: {
   const hub = props.hub;
   const search = signal(""),
     filter = signal("all"),
-    selected = signal<string>(),
+    selectedId = signal<string>(),
     collapsed = signal<string[]>([]);
+  const selected = computed(() => selectedId() ?? hub.data().connections[0]?.id);
   const editor = signal<{ value: SavedConnection; editing: boolean }>(),
     manager = signal<"group" | "tag">(),
     deleting = signal<SavedConnection>(),
@@ -128,7 +130,7 @@ export function ConnectionHubPage(props: {
           hubT("allConnections"))
         : hubT(filter() === "favorites" ? "favorites" : "allConnections");
   const choose = (id: string) => {
-    selected.set(id);
+    selectedId.set(id);
     editError.set("");
     loadingEditor.set(false);
     ++editRequest;
@@ -139,10 +141,6 @@ export function ConnectionHubPage(props: {
     collapsed.set([]);
     mobileSidebar.set(false);
   };
-  effect(() => {
-    if (!selected() && hub.data().connections.length)
-      selected.set(hub.data().connections[0].id);
-  });
   const add = (groupId?: string) =>
     editor.set({
       value: newConnection(
@@ -1016,7 +1014,7 @@ export function ConnectionHubPage(props: {
                 void hub.remove(deleting()!.id).then((ok) => {
                   if (ok) {
                     detailOpen.set(false);
-                    selected.set(undefined);
+                    selectedId.set(undefined);
                     deleting.set(undefined);
                   }
                 })

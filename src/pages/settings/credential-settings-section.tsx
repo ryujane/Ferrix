@@ -1,4 +1,4 @@
-import { cleanup, effect, platform, signal, Text, View } from "nsh";
+import { cleanup, computed, platform, signal, Text, View } from "nsh";
 import { Action } from "../../components/action";
 import { Dot } from "../../components/dot";
 import { Field, ErrorText, Segments } from "../../components/form-controls";
@@ -13,8 +13,8 @@ export function CredentialSettingsSection(props: {
   state: CredentialConfiguration;
 }) {
   const state = props.state,
-    choice = signal<CredentialProvider>(state.status().provider),
-    edited = signal(false),
+    draftProvider = signal<CredentialProvider>(),
+    choice = computed(() => draftProvider() ?? state.status().provider),
     changing = signal(false);
   const master = signal(""),
     confirmation = signal(""),
@@ -30,10 +30,6 @@ export function CredentialSettingsSection(props: {
     nextConfirmation.set("");
   };
   cleanup(clear);
-  effect(() => {
-    const saved = state.status().provider;
-    if (!edited()) choice.set(saved);
-  });
   const pending = () => choice() !== state.status().provider;
   async function apply() {
     localError.set("");
@@ -51,7 +47,7 @@ export function CredentialSettingsSection(props: {
         : await state.useNative(master() || undefined);
     clear();
     if (ok) {
-      edited.set(false);
+      draftProvider.set(undefined);
       changing.set(false);
     }
   }
@@ -102,8 +98,7 @@ export function CredentialSettingsSection(props: {
           { value: "keepass", title: "KeePass" },
         ]}
         onChange={(value) => {
-          choice.set(value as CredentialProvider);
-          edited.set(true);
+          draftProvider.set(value as CredentialProvider);
           changing.set(false);
           localError.set("");
           clear();

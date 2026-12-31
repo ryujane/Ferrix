@@ -131,6 +131,18 @@ export const dirty = (tab?: KeyTab) =>
 const previewBytes = 65536;
 const keyBrowserBatchSize = 10_000;
 
+// Run commands after NSH finishes propagating their triggers. An effect's
+// cleanup cancels the command if the trigger changes or its owner unmounts.
+export function scheduleWorkspaceAction(run: () => void) {
+  let cancelled = false;
+  queueMicrotask(() => {
+    if (!cancelled) run();
+  });
+  return () => {
+    cancelled = true;
+  };
+}
+
 export function createWorkspaceState(
   session: WorkspaceSession,
   toast: Pick<ToastController, "success" | "error" | "info">,
@@ -1912,10 +1924,7 @@ export function createWorkspaceState(
       continuation.set(null);
       scanBusy.set(false);
       switching.set(false);
-      if (browse) {
-        refresh();
-        void loadDatabases();
-      }
+      if (browse) browseDatabase();
       if (keyToOpen) await openKey(keyToOpen);
       return true;
     } catch (cause) {
@@ -2124,12 +2133,16 @@ export function createWorkspaceState(
     toast.info(w("draftChanged"));
   }
   let browsingStarted = false;
-  function startBrowsing() {
-    if (disposed || browsingStarted) return;
-    browsingStarted = true;
+  function browseDatabase() {
     refresh();
     void loadDatabases();
-    void ping();
+    if (!browsingStarted) {
+      browsingStarted = true;
+      void ping();
+    }
+  }
+  function startBrowsing() {
+    if (!disposed && !browsingStarted) browseDatabase();
   }
   return {
     session,

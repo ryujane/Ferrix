@@ -1,4 +1,4 @@
-import { computed, effect, platform, signal, Scroll, Text, token, View } from "nsh";
+import { computed, linkedSignal, platform, signal, Scroll, Text, token, View } from "nsh";
 import { Editor, Input, type EditorDecoration, type EditorRef } from "nsh/base";
 import { actionT, type AiContextActions } from "../../data/ai/context";
 import { keySummary, selectedValue } from "./ai-actions";
@@ -118,11 +118,10 @@ export function KeyInspector(props: {
         ? tableView(value())
         : value();
   });
-  const selection = signal("");
-  effect(() => {
+  const selection = linkedSignal(() => {
     state.activeId();
     shown();
-    selection.set("");
+    return "";
   });
   function addValue(selected: boolean) {
     const current = tab();

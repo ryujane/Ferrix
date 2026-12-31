@@ -263,12 +263,13 @@ export function SettingsPage(props: {
     language: props.language.preference(),
     ...props.preferences.value(),
   });
-  const draft = signal<PreferencesDocument>(savedDocument());
-  const edited = signal(false),
-    category = signal<Category>("general"),
+  const formDraft = signal<PreferencesDocument>();
+  const jsonDraft = signal<string>();
+  const draft = computed(() => formDraft() ?? savedDocument());
+  const json = computed(() => jsonDraft() ?? JSON.stringify(draft(), null, 2));
+  const category = signal<Category>("general"),
     query = signal("");
-  const mode = signal<"form" | "json">("form"),
-    json = signal("");
+  const mode = signal<"form" | "json">("form");
   const status = signal<string>(),
     statusError = signal(false),
     applying = signal(false),
@@ -287,20 +288,11 @@ export function SettingsPage(props: {
         : JSON.stringify(draft()) !== JSON.stringify(savedDocument())),
   );
 
-  effect(() => {
-    const saved = savedDocument();
-    if (!edited()) {
-      draft.set(saved);
-      json.set(JSON.stringify(saved, null, 2));
-    }
-  });
-
   function update<K extends keyof PreferencesDocument>(
     key: K,
     value: PreferencesDocument[K],
   ) {
-    edited.set(true);
-    draft.set({ ...draft(), [key]: value });
+    formDraft.set({ ...draft(), [key]: value });
     status.set(undefined);
   }
   function notify(key: string, error = false) {
@@ -317,12 +309,14 @@ export function SettingsPage(props: {
   }
   function toggleJson() {
     if (mode() === "form") {
-      json.set(JSON.stringify(draft(), null, 2));
       mode.set("json");
       category.set("advanced");
     } else {
       try {
-        draft.set(parsePreferencesDocument(json()));
+        if (jsonDraft() !== undefined || formDraft() !== undefined) {
+          formDraft.set(parsePreferencesDocument(json()));
+          jsonDraft.set(undefined);
+        }
         mode.set("form");
         category.set("general");
       } catch (cause) {
@@ -367,22 +361,23 @@ export function SettingsPage(props: {
       selectCategory(target);
     });
   });
-  function cancel() {
-    draft.set(savedDocument());
-    json.set(JSON.stringify(savedDocument(), null, 2));
-    edited.set(false);
+  function clearDraft() {
+    formDraft.set(undefined);
+    jsonDraft.set(undefined);
     saveFailed.set(false);
+  }
+  function cancel() {
+    clearDraft();
     notify("settings.discarded");
   }
   function reset() {
-    edited.set(true);
     const next: PreferencesDocument = {
       version: 1,
       language: "system",
       ...defaultPreferences,
     };
-    draft.set(next);
-    json.set(JSON.stringify(next, null, 2));
+    formDraft.set(next);
+    jsonDraft.set(undefined);
     saveFailed.set(false);
     notify("settings.defaultsRestored");
   }
@@ -411,10 +406,7 @@ export function SettingsPage(props: {
         notify("language.saveError", true);
         return;
       }
-      edited.set(false);
-      saveFailed.set(false);
-      draft.set(savedDocument());
-      json.set(JSON.stringify(savedDocument(), null, 2));
+      clearDraft();
       notify("settings.saved");
     } finally {
       applying.set(false);
@@ -729,8 +721,7 @@ export function SettingsPage(props: {
                 language="json"
                 value={json()}
                 onChange={({ value }) => {
-                  edited.set(true);
-                  json.set(value);
+                  jsonDraft.set(value);
                   status.set(undefined);
                 }}
                 fontFamily={

@@ -21,6 +21,24 @@ test("AI unlock clears the settings filter and bypasses an invalid JSON draft", 
   expect(app.storage()["ferrix.preferences"]).toBe(undefined);
 });
 
+test("Credential provider refresh keeps a pending choice and switching back clears the password", async () => {
+  const app = await open("./settings-target.fixture.tsx", {
+    platform: "macos",
+    width: 1100,
+    height: 850,
+  });
+  await app.press("open-credentials");
+  await app.waitFor("credential-unlock");
+  await app.press("credential-provider-native");
+  await app.type("credential-master", "test-only");
+  await app.press("credential-refresh");
+  expect(app.shows("credential-apply")).toBe(true);
+  expect(app.shows("credential-unlock")).toBe(false);
+  await app.press("credential-provider-keepass");
+  expect(app.shows("credential-apply")).toBe(false);
+  expect(app.enabled("credential-unlock")).toBe(false);
+});
+
 test("AI provider settings link to the locked credential store", async () => {
   const app = await open("./settings-target.fixture.tsx", {
     platform: "macos",

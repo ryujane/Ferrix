@@ -2,6 +2,7 @@ import {
   cleanup,
   computed,
   effect,
+  linkedSignal,
   signal,
   Text,
   token,
@@ -18,7 +19,7 @@ import { Icon } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
 import { useClipboardCopy } from "../../utils/clipboard";
 import type { VisibleKeys } from "./visible-key-types";
-import type { WorkspaceState } from "./workspace-state";
+import { scheduleWorkspaceAction, type WorkspaceState } from "./workspace-state";
 import { workspaceT as w } from "./workspace-text";
 
 export function KeyBrowser(props: {
@@ -38,10 +39,9 @@ export function KeyBrowser(props: {
   const grouped = signal(true);
   const visibleKeys = signal<VisibleKeys>();
   const copy = useClipboardCopy();
-  const comparison = signal<string[]>([]);
-  effect(() => {
+  const comparison = linkedSignal<string[]>(() => {
     state.database();
-    comparison.set([]);
+    return [];
   });
   function toggleComparison(id: string) {
     const ids = comparison();
@@ -84,7 +84,7 @@ export function KeyBrowser(props: {
   effect(() => {
     const separator = props.separator;
     const nested = grouped();
-    untracked(() => state.configureKeys(separator, nested));
+    return scheduleWorkspaceAction(() => state.configureKeys(separator, nested));
   });
   effect(() => {
     const visible = props.active === false || state.switching() ? undefined : visibleKeys();
