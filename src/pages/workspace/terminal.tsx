@@ -27,7 +27,7 @@ import {
   type Completion,
 } from "./console-values";
 import { ConsoleParameterHint } from "./console-parameter-hint";
-import type { WorkspaceState } from "./workspace-state";
+import { scheduleWorkspaceAction, type WorkspaceState } from "./workspace-state";
 import { workspaceT as w } from "./workspace-text";
 export { createConsoleState };
 
@@ -108,10 +108,15 @@ export function Terminal(props: {
   });
   effect(() => {
     if (!props.active) return;
-    void console.loadCatalog();
-    console.drain();
+    const cancel = scheduleWorkspaceAction(() => {
+      void console.loadCatalog();
+      console.drain();
+    });
     const timer = setInterval(() => console.drain(), 200);
-    return () => clearInterval(timer);
+    return () => {
+      cancel();
+      clearInterval(timer);
+    };
   });
   effect(() => {
     const value = console.input();

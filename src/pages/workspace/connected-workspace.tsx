@@ -38,6 +38,7 @@ import { KeyBadge, WorkspaceDialog } from "./workspace-controls";
 import {
   createWorkspaceState,
   dirty,
+  scheduleWorkspaceAction,
   type WorkspaceSession,
 } from "./workspace-state";
 import { workspaceT as w } from "./workspace-text";
@@ -208,9 +209,12 @@ export function SessionWorkspace(props: WorkspaceOptions & {
       initialized() || initializing || !props.history?.ready() ||
       props.preferencesReady?.() === false
     ) return;
+    return scheduleWorkspaceAction(initialize);
+  });
+  function initialize() {
     initializing = true;
     const previous = preferences().restoreTabs
-      ? props.history.get(props.live.id)
+      ? props.history?.get(props.live.id)
       : undefined;
     if (!previous) {
       initialized.set(true);
@@ -224,7 +228,7 @@ export function SessionWorkspace(props: WorkspaceOptions & {
       }
       initialized.set(true);
     });
-  });
+  }
   effect(() => {
     if (!initialized() || !preferences().restoreTabs || !props.history) return;
     const input = console.input();
@@ -246,7 +250,7 @@ export function SessionWorkspace(props: WorkspaceOptions & {
       !state.switching() &&
       !props.keyTarget
     )
-      state.startBrowsing();
+      return scheduleWorkspaceAction(state.startBrowsing);
   });
   function selectTerminal(show: boolean) {
     terminalSelected.set(show);
@@ -426,6 +430,9 @@ export function SessionWorkspace(props: WorkspaceOptions & {
       dialogOpen()
     )
       return;
+    return scheduleWorkspaceAction(() => openTarget(target));
+  });
+  function openTarget(target: WorkspaceKeyTarget) {
     handledKeyTarget = target;
     selectTerminal(false);
     if (narrow()) sidebarOpen.set(false);
@@ -442,7 +449,7 @@ export function SessionWorkspace(props: WorkspaceOptions & {
       });
     } else void state.switchDatabase(next, false, target.key);
     props.onKeyTargetHandled?.(target);
-  });
+  }
   async function confirm() {
     const action = pending();
     if (!action || state.mutating() || state.switching()) return;
