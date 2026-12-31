@@ -1,4 +1,4 @@
-import { signal, Storage } from "nsh";
+import { locale, localeSettings, signal, Storage } from "nsh";
 import { setLocale, t } from "nsh/i18n";
 
 export { t } from "nsh/i18n";
@@ -8,6 +8,13 @@ export const translateDynamic = t as (
   key: string,
   values?: Record<string, unknown>,
 ) => string;
+
+// Mirror the translation fallback when system preferences list several languages.
+export function interfaceLanguage(preference: LanguagePreference): "zh" | "en" {
+  if (preference !== "system") return preference === "zh-CN" ? "zh" : "en";
+  const preferred = localeSettings().languages.find((tag) => /^(zh|en)(-|$)/i.test(tag));
+  return /^zh(-|$)/i.test(preferred ?? locale()) ? "zh" : "en";
+}
 
 export type LanguagePreference = "system" | "zh-CN" | "en";
 const storageKey = "ferrix.language";

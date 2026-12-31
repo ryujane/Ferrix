@@ -5,8 +5,9 @@
 
 mod native;
 use native::{
-    AppStore, CredentialSettings, KeyInventory, KeyRows, Redis, RedisConsole, RedisHashScan,
-    RedisKeyScan, RedisPubSub, RedisSession, RedisSetScan, ValueCodec, Version,
+    AiChat, AiFiles, AiPreview, AiStore, AppStore, CredentialSettings, KeyInventory, KeyRows,
+    Redis, RedisConsole, RedisHashScan, RedisKeyScan, RedisPubSub, RedisSession, RedisSetScan,
+    ValueCodec, Version,
 };
 use nsh_core::prelude::*;
 
@@ -18,6 +19,10 @@ fn register_native(registry: &mut Registry) {
         .class::<KeyInventory>()
         .module::<Version>()
         .module::<AppStore>()
+        .module::<AiStore>()
+        .module::<AiChat>()
+        .module::<AiPreview>()
+        .module::<AiFiles>()
         .module::<CredentialSettings>()
         .module::<Redis>()
         .module::<ValueCodec>()

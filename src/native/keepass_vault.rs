@@ -30,6 +30,7 @@ pub(super) fn is_unlocked(datadir: &Path) -> bool {
             .unwrap_or(false)
 }
 pub(super) fn lock(datadir: &Path) {
+    super::ai::engine::invalidate_provider(None);
     if let Ok(mut keys) = keys().lock() {
         keys.remove(datadir);
     }

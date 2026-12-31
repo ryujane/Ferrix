@@ -6,6 +6,9 @@ runtime CDN or Google Fonts requests.
 - Icons: [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons).
   Source: `https://raw.githubusercontent.com/lucide-icons/lucide/0.468.0/icons/{name}.svg`.
   The upstream [license](icons/LICENSE) is retained.
+- Provider marks: [Lobe Icons](https://github.com/lobehub/lobe-icons), monochrome SVGs
+  from `@lobehub/icons-static-svg` 1.107.0. The upstream [MIT license](providers/LICENSE)
+  is retained.
 - Inter: [Google Fonts source](https://github.com/google/fonts/tree/main/ofl/inter),
   `Inter[opsz,wght].ttf`, saved as `fonts/Inter.ttf`.
   [SIL Open Font License](fonts/Inter-OFL.txt).

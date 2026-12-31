@@ -70,6 +70,10 @@ pub enum KeyRowsEvent {
     OpenKey { key: Vec<u8> },
     /// Copies the key's display name using the workspace clipboard action.
     CopyName { name: String },
+    /// Prepares a Key reference or analysis draft in the assistant.
+    AiKey { id: String, analyze: bool },
+    /// Toggles membership of the workspace's comparison selection.
+    CompareKey { id: String },
     /// Requests the workspace's rename dialog.
     RenameKey { id: String },
     /// Requests confirmation to delete a key.
@@ -616,6 +620,43 @@ fn tree_menu(
                         name: entry.name.clone(),
                     },
                 ),
+                separator(),
+                command(
+                    "workspace-key-ai-analyze",
+                    "ai.actions.analyzeKey",
+                    &ZAP,
+                    false,
+                    disabled,
+                    cx,
+                    KeyRowsEvent::AiKey {
+                        id: entry.id.clone(),
+                        analyze: true,
+                    },
+                ),
+                command(
+                    "workspace-key-ai-add",
+                    "ai.actions.add",
+                    &PLUS,
+                    false,
+                    disabled,
+                    cx,
+                    KeyRowsEvent::AiKey {
+                        id: entry.id.clone(),
+                        analyze: false,
+                    },
+                ),
+                command(
+                    "workspace-key-ai-select",
+                    "ai.actions.toggleCompare",
+                    &CHECK,
+                    false,
+                    disabled,
+                    cx,
+                    KeyRowsEvent::CompareKey {
+                        id: entry.id.clone(),
+                    },
+                ),
+                separator(),
                 command(
                     "workspace-key-rename",
                     "workspace.rename",
@@ -732,6 +773,8 @@ icons! {
     REFRESH => "refresh-cw",
     SEARCH => "search",
     COPY => "copy",
+    ZAP => "zap",
+    CHECK => "check",
     PENCIL => "pencil",
     TRASH => "trash-2",
     PLUS => "plus",

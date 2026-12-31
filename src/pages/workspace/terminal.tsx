@@ -14,6 +14,9 @@ import {
   type ScrollRef,
 } from "nsh";
 import { Button, Input } from "nsh/base";
+import { actionT, type AiContextActions } from "../../data/ai/context";
+import { IconButton } from "../../components/icon-button";
+import { consoleSummary } from "./ai-actions";
 import { Action } from "../../components/action";
 import { Icon } from "../../components/icon";
 import { createConsoleState, type ConsoleState } from "./console-state";
@@ -33,9 +36,42 @@ export function Terminal(props: {
   console: ConsoleState;
   endpoint: string;
   active: boolean;
+  shortcutsEnabled?: boolean;
+  context?: AiContextActions;
+  connectionName?: string;
 }) {
   const state = props.state,
     console = props.console;
+  type Row = ReturnType<ConsoleState["history"]>[number];
+  const selectedOutput = signal<{ id: number; text: string }>();
+  function add(row?: Row, analyze = false, selected?: string) {
+    const command = row ? row.command : console.input();
+    if (!command) return;
+    const title = selected ? "selection" : !row ? "command" : row.failed ? "error" : "result";
+    props.context?.quick(title, {
+      connection: props.connectionName,
+      database: row?.database ?? console.targetDatabase(),
+      ...consoleSummary(command, row, selected),
+    }, analyze ? title + "Prompt" : undefined, selected ? row?.output : undefined);
+  }
+  props.context?.register(() => {
+    if (!props.context?.isCurrent(state.session)) return [];
+    const refs = [];
+    if (console.input().trim()) refs.push({
+      id: "command", label: actionT("command"), add: () => add(),
+    });
+    const row = console.history().findLast((item) => !!item.command);
+    if (row) refs.push({
+      id: "result", label: actionT(row.failed ? "error" : "result"), add: () => add(row),
+    });
+    const selected = selectedOutput();
+    const source = selected && console.history().find((item) => item.id === selected.id);
+    if (source && selected) refs.push({
+      id: "consoleSelection", label: actionT("consoleSelection"),
+      add: () => add(source, false, selected.text),
+    });
+    return refs;
+  });
   const input = signal<InputRef>(),
     output = signal<ScrollRef>(),
     list = signal<ListRef>();
@@ -127,7 +163,7 @@ export function Terminal(props: {
     input()?.focus();
   }
   effect(() => {
-    if (!props.active || !focused() || composing()) return;
+    if (props.shortcutsEnabled === false || !props.active || !focused() || composing()) return;
     if (console.busy() || console.streaming())
       return keymap.bind("ctrl+c", () => void console.stop(), {
         when: "always",
@@ -136,6 +172,7 @@ export function Terminal(props: {
   });
   effect(() => {
     if (
+      props.shortcutsEnabled === false ||
       !props.active ||
       !focused() ||
       composing() ||
@@ -149,7 +186,7 @@ export function Terminal(props: {
     );
   });
   effect(() => {
-    if (!props.active || !focused() || composing() || !suggestions().length)
+    if (props.shortcutsEnabled === false || !props.active || !focused() || composing() || !suggestions().length)
       return;
     return keymap.bind(
       "escape",
@@ -206,22 +243,43 @@ export function Terminal(props: {
         {console.history().map((row) => (
           <View
             testID={`workspace-console-row-${row.id}`}
-            selectable
             class="gap-1"
           >
             {!!row.command && (
-              <Text class="text-(--text-size-11) font-mono text-foreground">
-                <Text class="text-success">
-                  {row.endpoint || props.endpoint}[{row.database}]&gt;{" "}
-                </Text>
-                {row.command}
-              </Text>
+              <View class="flex-row gap-1 items-center">
+                <View selectable class="flex-1 min-w-0">
+                  <Text class="text-(--text-size-11) font-mono text-foreground">
+                    <Text class="text-success">
+                      {row.endpoint || props.endpoint}[{row.database}]&gt;{" "}
+                    </Text>
+                    {row.command}
+                  </Text>
+                </View>
+                {props.context && (
+                  <IconButton
+                    testID={`workspace-ai-result-${row.id}`}
+                    label={actionT(row.failed ? "explainError" : "explainResult")}
+                    icon="zap"
+                    size={24}
+                    onPress={() => add(row, true)}
+                  />
+                )}
+              </View>
             )}
-            <Text
-              class={`text-(--text-size-11) font-mono leading-(--line-height-16) ${row.failed ? "text-destructive" : "text-steel"}`}
+            <View
+              selectable
+              onSelectionChange={({ text, dragging }) => {
+                if (dragging || !row.command) return;
+                if (text) selectedOutput.set({ id: row.id, text });
+                else if (selectedOutput()?.id === row.id) selectedOutput.set(undefined);
+              }}
             >
-              {row.output}
-            </Text>
+              <Text
+                class={`text-(--text-size-11) font-mono leading-(--line-height-16) ${row.failed ? "text-destructive" : "text-steel"}`}
+              >
+                {row.output}
+              </Text>
+            </View>
           </View>
         ))}
       </Scroll>
@@ -309,6 +367,16 @@ export function Terminal(props: {
             submitBehavior="submit"
             class="flex-1 min-w-0 h-8 rounded bg-inset px-2 text-(--text-size-11) font-mono text-foreground"
           />
+          {props.context && (
+            <IconButton
+              testID="workspace-ai-command"
+              label={actionT("explainCommand")}
+              icon="zap"
+              size={26}
+              disabled={!console.input().trim()}
+              onPress={() => add(undefined, true)}
+            />
+          )}
           <Action
             testID="workspace-console-run"
             label={w(console.busy() ? "loading" : "run")}

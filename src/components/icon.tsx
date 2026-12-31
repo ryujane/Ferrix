@@ -1,5 +1,8 @@
 import { Image, token } from "nsh";
 import database from "../assets/icons/database.svg";
+import image from "../assets/icons/image.svg";
+import brain from "../assets/icons/brain.svg";
+import wrench from "../assets/icons/wrench.svg";
 import server from "../assets/icons/server.svg";
 import search from "../assets/icons/search.svg";
 import plus from "../assets/icons/plus.svg";
@@ -47,6 +50,9 @@ import send from "../assets/icons/send.svg";
 import download from "../assets/icons/arrow-down-to-line.svg";
 
 const icons = {
+  image,
+  brain,
+  wrench,
   broadcast,
   pause,
   play,

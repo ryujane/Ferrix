@@ -37,7 +37,7 @@ pub(super) fn selected(path: &Path) -> Result<Box<dyn Vault>, JsError> {
             .map_err(|_| {
                 super::keepass_vault::error("STORE_IO", "Cannot read credential settings")
             })?;
-        if version > 3 {
+        if version > super::app_store::SCHEMA_VERSION {
             return Err(super::keepass_vault::error(
                 "STORE_VERSION",
                 "This application database requires a newer Ferrix",

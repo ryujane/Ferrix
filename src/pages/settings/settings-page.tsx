@@ -6,6 +6,7 @@ import {
   signal,
   Text,
   token,
+  untracked,
   View,
   windowSize,
   type InputRef,
@@ -26,12 +27,16 @@ import { Icon, type IconName } from "../../components/icon";
 import { IconButton } from "../../components/icon-button";
 import { useClipboardCopy } from "../../utils/clipboard";
 import { t, translateDynamic, type LanguageSettings } from "../../i18n";
+import type { Editor as AiEditor, SettingsState } from "./ai-controls";
+import { AiSettings } from "./ai-settings";
 import { CredentialSettingsSection } from "./credential-settings-section";
 import {
   createCredentialSettings,
   type CredentialConfiguration,
 } from "../../data/credential-settings";
 import {
+  aiShortcutIds,
+  aiShortcutOptions,
   defaultPreferences,
   fontScaleOptions,
   parsePreferencesDocument,
@@ -40,14 +45,15 @@ import {
   type ThemePreference,
 } from "../../data/preferences";
 
-type SettingField = Exclude<keyof PreferencesDocument, "version">;
+type SettingField = Exclude<keyof PreferencesDocument, "version" | "aiShortcuts">;
+export type SettingsTarget = "ai" | "credentials";
 type Category =
   | "general"
   | "appearance"
   | "browser"
   | "formatting"
   | "safety"
-  | "credentials"
+  | SettingsTarget
   | "shortcuts"
   | "advanced";
 const categories: readonly { id: Category; icon: IconName }[] = [
@@ -57,6 +63,7 @@ const categories: readonly { id: Category; icon: IconName }[] = [
   { id: "formatting", icon: "braces" },
   { id: "safety", icon: "network" },
   { id: "shortcuts", icon: "terminal" },
+  { id: "ai", icon: "zap" },
   { id: "credentials", icon: "database" },
   { id: "advanced", icon: "filter" },
 ];
@@ -241,6 +248,10 @@ function ThemeCard(props: {
 }
 
 export function SettingsPage(props: {
+  ai?: SettingsState;
+  requestedCategory?: SettingsTarget;
+  onCategoryRequestHandled?: () => void;
+  shortcutsEnabled?: boolean;
   preferences: PreferenceSettings;
   language: LanguageSettings;
   credentials?: CredentialConfiguration;
@@ -264,7 +275,10 @@ export function SettingsPage(props: {
     saveFailed = signal(false);
   let search: InputRef | undefined;
   let configEditor: EditorRef | undefined;
-  const narrow = () => windowSize().width < 760;
+  const width = signal(windowSize().width);
+  const narrow = () => width() < 760;
+  const sections = categories.filter((item) => item.id !== "ai" || props.ai);
+  const independent = () => category() === "ai" || category() === "credentials";
   const dirty = computed(
     () =>
       saveFailed() ||
@@ -312,16 +326,47 @@ export function SettingsPage(props: {
         mode.set("form");
         category.set("general");
       } catch (cause) {
+        category.set("advanced");
         jsonError(cause);
         return false;
       }
     }
     return true;
   }
+  let leaveAi: AiEditor["leave"] | undefined;
+  function registerLeave(leave: AiEditor["leave"]) {
+    leaveAi = leave;
+    return () => {
+      if (leaveAi === leave) leaveAi = undefined;
+    };
+  }
   function selectCategory(value: Category) {
+    if (category() === "ai" && value !== "ai" && leaveAi) {
+      leaveAi(() => applyCategory(value));
+      return;
+    }
+    applyCategory(value);
+  }
+  function applyCategory(value: Category) {
+    // Both sections save independently. Setup and unlock must work even
+    // while a JSON draft is invalid, without discarding that draft.
+    if (value === "ai" || value === "credentials") {
+      query.set("");
+      category.set(value);
+      return;
+    }
     if ((value === "advanced") !== (mode() === "json") && !toggleJson()) return;
     category.set(value);
   }
+  effect(() => {
+    const target = props.requestedCategory;
+    if (!target || (target === "ai" && !props.ai)) return;
+    untracked(() => {
+      // Consume even a cancelled request so the same link can be used again.
+      props.onCategoryRequestHandled?.();
+      selectCategory(target);
+    });
+  });
   function cancel() {
     draft.set(savedDocument());
     json.set(JSON.stringify(savedDocument(), null, 2));
@@ -388,9 +433,13 @@ export function SettingsPage(props: {
     }
   }
 
-  keymap.bind("mod+f", () => search?.focus());
-  keymap.bind("mod+s", () => {
-    void save();
+  effect(() => {
+    if (props.shortcutsEnabled === false) return;
+    return keymap.bind("mod+f", () => search?.focus());
+  });
+  effect(() => {
+    if (props.shortcutsEnabled === false || independent()) return;
+    return keymap.bind("mod+s", () => void save());
   });
 
   const matches = (keys: SettingField[]) => {
@@ -436,7 +485,15 @@ export function SettingsPage(props: {
       "native keychain keepass master password".includes(
         query().trim().toLowerCase(),
       ));
+  const aiMatch = () => {
+    const text = query().trim().toLowerCase();
+    return !!props.ai && !!text && category() !== "ai" &&
+      [t("settings.categories.ai"), t("ai.shell.description"), t("ai.shell.keywords"),
+        ...props.ai.providers().map((provider) => provider.name)]
+        .some((term) => term.toLowerCase().includes(text));
+  };
   const noMatches = () =>
+    !aiMatch() &&
     !startup() &&
     !appearance() &&
     !browser() &&
@@ -473,7 +530,11 @@ export function SettingsPage(props: {
   );
 
   return (
-    <View testID="settings-page" class="flex-1 min-w-0 min-h-0 bg-workspace">
+    <View
+      testID="settings-page"
+      class="flex-1 min-w-0 min-h-0 bg-workspace"
+      onLayout={({ bounds }) => width.set(bounds.size.width)}
+    >
       <View
         testID="settings-header"
         class="h-12 shrink-0 flex-row items-center gap-3 border-b border-border bg-workspace px-4"
@@ -525,7 +586,7 @@ export function SettingsPage(props: {
               id="settings-category"
               label={t("settings.categoryLabel")}
               value={category()}
-              items={categories.map((item) => ({
+              items={sections.map((item) => ({
                 value: item.id,
                 title: t(`settings.categories.${item.id}`),
               }))}
@@ -533,11 +594,14 @@ export function SettingsPage(props: {
             />
           </View>
         ) : (
-          <View class="w-56 shrink-0 min-h-0 border-r border-border bg-workspace p-3 gap-1">
+          <Scroll
+            class="w-56 shrink-0 min-h-0 border-r border-border bg-workspace"
+            contentClass="grow p-3 gap-1"
+          >
             <Text class="px-2 py-2 text-(--text-size-9) font-mono text-faint">
               {t("settings.corePreferences")}
             </Text>
-            {categories.map((item, index) => (
+            {sections.map((item, index) => (
               <>
                 {index === 5 && (
                   <Text class="px-2 pt-5 pb-2 text-(--text-size-9) font-mono text-faint">
@@ -592,13 +656,27 @@ export function SettingsPage(props: {
                 )}
                 icon="braces"
                 compact
-                onPress={toggleJson}
+                onPress={() => selectCategory(mode() === "json" ? "general" : "advanced")}
               />
             </View>
-          </View>
+          </Scroll>
         )}
         <View class="flex-1 min-w-0 min-h-0">
-          {(status() || props.preferences.error()) && (
+          {aiMatch() && (
+            <View class="flex-row items-center gap-2 border-b border-border px-4 py-2">
+              <Action
+                testID="settings-ai-result"
+                icon="zap"
+                label={t("settings.categories.ai")}
+                onPress={() => selectCategory("ai")}
+                selected
+              />
+              <Text class="flex-1 text-(--text-size-12) text-muted-foreground">
+                {t("ai.shell.description")}
+              </Text>
+            </View>
+          )}
+          {!independent() && (status() || props.preferences.error()) && (
             <View class="shrink-0 border-b border-border px-4 py-2">
               <Text
                 testID="settings-notice"
@@ -614,7 +692,13 @@ export function SettingsPage(props: {
                 {t("settings.loading")}
               </Text>
             </View>
-          ) : mode() === "json" ? (
+          ) : category() === "ai" && props.ai ? (
+            <AiSettings
+              ai={props.ai}
+              registerLeave={registerLeave}
+              onUnlock={() => applyCategory("credentials")}
+            />
+          ) : category() !== "credentials" && mode() === "json" ? (
             <View class="flex-1 min-h-0 p-4 gap-3">
               <View class="flex-row items-center gap-3">
                 <Text class="flex-1 text-(--text-size-14)/(--line-height-20) font-semibold text-foreground">
@@ -916,6 +1000,7 @@ export function SettingsPage(props: {
                 >
                   {([
                     ["openSettings", "mod+,"],
+                    ["toggleConsole", "mod+shift+j"],
                     ["search", "mod+f"],
                     ["save", "mod+s"],
                   ] as const).map(([key, command]) => (
@@ -927,6 +1012,33 @@ export function SettingsPage(props: {
                         {keymap.label(command)}
                       </Text>
                     </View>
+                  ))}
+                </Section>
+              )}
+              {category() === "shortcuts" && (
+                <Section
+                  title={t("settings.categories.ai")}
+                  caption=""
+                  color={token("primary")}
+                >
+                  <Text class="text-(--text-size-12) text-muted-foreground">
+                    {t("ai.shell.shortcutScope")}
+                  </Text>
+                  {aiShortcutIds.map((id) => (
+                    <SettingRow title={t(`ai.shell.shortcuts.${id}`)}>
+                      <PreferencesSelect
+                        id={`settings-ai-shortcut-${id}`}
+                        label={t(`ai.shell.shortcuts.${id}`)}
+                        items={aiShortcutOptions[id].map((value) => ({
+                          value,
+                          title: keymap.label(value),
+                        }))}
+                        value={draft().aiShortcuts[id]}
+                        onChange={(value) =>
+                          update("aiShortcuts", { ...draft().aiShortcuts, [id]: value })
+                        }
+                      />
+                    </SettingRow>
                   ))}
                 </Section>
               )}
@@ -947,7 +1059,7 @@ export function SettingsPage(props: {
               )}
             </Scroll>
           )}
-          <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3 py-2">
+          <View class={`shrink-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3 py-2 ${independent() ? "hidden" : "flex"}`}>
             <Action
               testID="settings-reset"
               label={t("settings.reset")}

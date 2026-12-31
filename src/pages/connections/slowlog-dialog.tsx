@@ -1,7 +1,9 @@
-import { List, Text, View } from "nsh";
+import { effect, List, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
 import type { SavedConnection } from "../../data/connections/connection-model";
 import { address, endpoints } from "../../data/connections/connection-model";
+import { actionT, type AiContextActions } from "../../data/ai/context";
+import { IconButton } from "../../components/icon-button";
 import { Action } from "../../components/action";
 import { useClipboardCopy } from "../../utils/clipboard";
 import { Modal } from "./hub-controls";
@@ -17,6 +19,8 @@ import {
 
 export function SlowlogDialog(props: {
   connection: SavedConnection;
+  context?: AiContextActions;
+  onSummary?: (snapshot: object) => void;
   openSession: (connectionId: string) => Promise<SlowlogSession>;
   onClose: () => void;
 }) {
@@ -24,6 +28,32 @@ export function SlowlogDialog(props: {
     props.openSession(props.connection.id),
   );
   const copy = useClipboardCopy();
+  function summary(rows: ReturnType<typeof state.rows>) {
+    const snapshot = state.snapshot();
+    return {
+      connection: props.connection.name,
+      scope: snapshot?.scope,
+      sampledAtMs: snapshot?.sampledAtMs,
+      total: snapshot?.total,
+      entries: rows.slice(0, 100).map((row) => {
+        const name = slowlogBytes(row.arguments[0]);
+        return {
+          command: /^[a-z][a-z0-9_.-]{0,63}$/i.test(name) ? name : "[redacted]",
+          durationMicroseconds: row.durationMicroseconds,
+          timestampSeconds: row.timestampSeconds,
+          argumentCount: row.argumentCount ?? row.arguments.length,
+        };
+      }),
+    };
+  }
+  effect(() => {
+    const rows = state.snapshot()?.entries;
+    if (props.context && rows?.length) props.onSummary?.(summary(rows));
+  });
+  function analyze(rows: ReturnType<typeof state.rows>) {
+    const prepared = props.context?.quick("slowlog", summary(rows), "slowlogPrompt");
+    if (prepared) props.onClose();
+  }
   void state.refresh();
   return (
     <Modal
@@ -82,6 +112,15 @@ export function SlowlogDialog(props: {
               </Text>
             )}
           />
+          {props.context && (
+            <Action
+              testID="slowlog-ai"
+              label={actionT("analyzeSlowlog")}
+              icon="zap"
+              disabled={!state.rows().length}
+              onPress={() => analyze(state.rows())}
+            />
+          )}
           <Action
             testID="slowlog-refresh"
             label={s(state.busy() ? "loading" : "refresh")}
@@ -154,6 +193,15 @@ export function SlowlogDialog(props: {
                   #{entry().id}
                 </Text>
                 <View class="flex-1" />
+                {props.context && (
+                  <IconButton
+                    testID={"slowlog-ai-" + entry().id}
+                    label={actionT("analyzeSlowlog")}
+                    size={26}
+                    icon="zap"
+                    onPress={() => analyze([entry()])}
+                  />
+                )}
                 <Action
                   testID={"slowlog-copy-" + entry().id}
                   label={s("copy")}

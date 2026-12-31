@@ -2,6 +2,8 @@
 
 The navigation **Console** opens the active Workspace's CLI across the window.
 The Workspace's **Terminal** tab uses the same input and history in its split view.
+Toggle the Workspace terminal with **⌘⇧J** on macOS or **Ctrl+Shift+J**
+on Windows and Linux. **⌘J** or **Ctrl+J** toggles the [AI assistant](AI.md).
 
 ## Commands and connection state
 

@@ -146,9 +146,14 @@ from the working directory or fall back to an in-memory database. Missing datadi
 or write failures are visible in the Hub and require a successful reload before
 editing. Development hosts and packaged apps may supply different datadirs.
 
-Schema version 3 contains `connections`, `connection_groups`, `tags`,
+Schema version 7 retains `connections`, `connection_groups`, `tags`,
 `connection_tags`, `store_meta`, `credential_gc`, `credential_meta` and
-`credential_settings`.
+`credential_settings`. The assistant uses `ai_providers`, `ai_preferences`,
+`ai_sessions` and `ai_model_catalogs` for settings, chats and cached model
+lists. `ai_stats` and `ai_usage_trend` store usage by model and time period.
+Like connections, AI providers use opaque credential references
+to the [shared vault](CREDENTIALS.md#ai-provider-credentials).
+
 Configuration JSON stores mode-specific endpoints, usernames, public TLS certificates,
 SSH settings, database and timeouts. `connections.credential_ref` holds an opaque
 reference to secrets in the native credential store. Password and private-key fields
@@ -199,8 +204,9 @@ it never silently substitutes unauthenticated settings. Successful migration ena
 secure deletion, checkpoints/removes WAL contents and vacuums old SQLite pages.
 A durable scrub marker retries interrupted cleanup before the database is used.
 This cleans the live database; pre-existing filesystem backups or snapshots are
-outside the migration. No plaintext backup is created. A SQLite-only backup does
-not contain credentials and will need its matching native credential store.
+outside the migration. No plaintext backup is created. A SQLite-only backup
+needs its matching credential store to recover saved credentials. Protect the
+backup because it can include [plaintext AI history](AI.md#what-ferrix-saves).
 
 ## Organization rules
 

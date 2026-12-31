@@ -48,6 +48,7 @@ impl CredentialSettings {
             let target = KeePassVault::create_or_unlock(datadir, master_password, confirmation)?;
             if backends::provider(&db)? != "keepass" {
                 store::migrate_provider(&mut db, native.as_ref(), &target)?;
+                super::ai::engine::invalidate_provider(None);
             }
             let _ = store::collect_garbage(&mut db, &target);
             let _ = store::cleanup_native_after_keepass(&mut db, &target, native.as_ref());
@@ -81,12 +82,16 @@ impl CredentialSettings {
             let native = backends::native(path);
             let mut db = store::open(path, native.as_ref())?;
             let vault = KeePassVault::unlock(path.parent().unwrap(), master_password)?;
+            let _ = store::collect_garbage(&mut db, &vault);
             let _ = store::cleanup_native_after_keepass(&mut db, &vault, native.as_ref());
             status(path)
         })
     }
-    /// Drop the cached master password. Established Redis Sessions are independent.
+    /// Stop AI work and drop the cached master password. Redis Sessions are independent.
     pub fn lock(sys: System) -> Result<Later<String>, JsError> {
+        // Cancel right away even if another store worker holds app.lock.
+        // keepass_vault::lock repeats this under app.lock for intervening starts.
+        super::ai::engine::invalidate_provider(None);
         store::task(sys, move |path| {
             keepass_vault::lock(path.parent().unwrap());
             status(path)

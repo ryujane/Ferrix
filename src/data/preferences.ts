@@ -4,6 +4,35 @@ import type { LanguagePreference } from "../i18n";
 
 export type ThemePreference = "dark" | "light" | "system";
 export type ValueFormatter = "auto" | "json" | "raw" | "hex";
+// Disjoint choices keep app, panel and editing shortcuts from shadowing one
+// another. Only these portable NSH bindings may enter through the JSON editor.
+export const aiShortcutOptions = {
+  toggle: ["mod+j", "mod+shift+i", "mod+alt+j"],
+  newChat: ["mod+n", "mod+shift+n", "mod+alt+n"],
+  history: ["mod+shift+h", "mod+shift+y"],
+  model: ["mod+shift+m", "mod+shift+p"],
+  focusInput: ["mod+l", "mod+shift+l", "mod+alt+l"],
+  stop: ["escape", "mod+.", "mod+shift+."],
+  send: ["enter", "mod+enter"],
+};
+export type AiShortcuts = Record<keyof typeof aiShortcutOptions, string>;
+export const aiShortcutIds = Object.keys(aiShortcutOptions) as (keyof AiShortcuts)[];
+
+function parseAiShortcuts(value: unknown): AiShortcuts {
+  if (value !== undefined &&
+      (!value || typeof value !== "object" || Array.isArray(value)))
+    throw new Error("settings.invalidAiShortcut");
+  const input = value as Partial<AiShortcuts> | undefined;
+  const result = {} as AiShortcuts;
+  for (const id of aiShortcutIds) {
+    const options = aiShortcutOptions[id];
+    const binding = input?.[id] === undefined ? options[0] : input[id];
+    if (!options.includes(binding)) throw new Error("settings.invalidAiShortcut");
+    result[id] = binding;
+  }
+  return result;
+}
+
 export interface Preferences {
   theme: ThemePreference;
   editorFont: string;
@@ -15,6 +44,7 @@ export interface Preferences {
   autoReconnect: boolean;
   restoreTabs: boolean;
   confirmExit: boolean;
+  aiShortcuts: AiShortcuts;
 }
 export type PreferencesDocument = Preferences & {
   version: 1;
@@ -34,6 +64,7 @@ export const defaultPreferences: Readonly<Preferences> = {
   autoReconnect: false,
   restoreTabs: false,
   confirmExit: true,
+  aiShortcuts: parseAiShortcuts(undefined),
 };
 
 // Validate both stored preferences and the JSON editor before applying anything.
@@ -96,6 +127,7 @@ export function parsePreferences(value: unknown): Preferences {
     autoReconnect: p.autoReconnect as boolean,
     restoreTabs: p.restoreTabs as boolean,
     confirmExit: p.confirmExit as boolean,
+    aiShortcuts: parseAiShortcuts(p.aiShortcuts),
   };
 }
 

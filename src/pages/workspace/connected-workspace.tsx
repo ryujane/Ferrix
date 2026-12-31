@@ -11,6 +11,7 @@ import {
   type InputRef,
 } from "nsh";
 import { Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import type { AiContextActions } from "../../data/ai/context";
 import { Action } from "../../components/action";
 import { Dot } from "../../components/dot";
 import { Icon } from "../../components/icon";
@@ -50,6 +51,8 @@ export type WorkspaceKeyTarget = {
 };
 
 type WorkspaceOptions = {
+  context?: AiContextActions;
+  shortcutsEnabled?: boolean;
   preferences?: () => Readonly<Preferences>;
   preferencesReady?: () => boolean;
   history?: WorkspaceHistory;
@@ -117,6 +120,8 @@ export function ConnectedWorkspace(props: WorkspaceOptions & {
             class={`flex-1 min-w-0 min-h-0 ${props.hub.activeId() === live().id ? "flex" : "hidden"}`}
           >
             <SessionWorkspace
+              context={props.context}
+              shortcutsEnabled={props.shortcutsEnabled}
               live={live()}
               preferences={props.preferences}
               preferencesReady={props.preferencesReady}
@@ -268,6 +273,10 @@ export function SessionWorkspace(props: WorkspaceOptions & {
     rowEditor() !== undefined ||
     streamCreator() !== undefined ||
     jsonPathAction() !== undefined;
+  props.context?.registerConsole(props.live.session, (database, command) => {
+    if (!initialized() || dialogOpen() || state.switching()) return false;
+    return console.prepareDraft(database, command);
+  });
   const pendingUncertain = () =>
     ["rename", "delete", "deleteRow", "deleteStreamMessage"].includes(
       pending()?.kind ?? "",
@@ -283,10 +292,10 @@ export function SessionWorkspace(props: WorkspaceOptions & {
     }
   }
   effect(() => {
-    if (!props.active) return;
+    if (!props.active || props.shortcutsEnabled === false) return;
     return keymap.bind(
       {
-        "mod+j": () => {
+        "mod+shift+j": () => {
           if (!dialogOpen()) toggleConsole();
         },
         "mod+k": () => {
@@ -527,6 +536,8 @@ export function SessionWorkspace(props: WorkspaceOptions & {
           visible={keyBrowserVisible()}
         >
           <KeyBrowser
+            context={props.context}
+            connectionName={props.live.name}
             active={props.active && keyBrowserVisible()}
             state={state}
             separator={separator()}
@@ -615,18 +626,23 @@ export function SessionWorkspace(props: WorkspaceOptions & {
               class={`flex-1 min-w-0 min-h-0 ${terminalActive() ? "hidden" : "flex"}`}
             >
               <KeyInspector
+                context={props.context}
+                connectionName={props.live.name}
                 state={state}
                 onAction={request}
-                active={props.active && !terminalActive() && !dialogOpen()}
+                active={props.active && props.shortcutsEnabled !== false && !terminalActive() && !dialogOpen()}
               />
             </View>
             <View
               class={`flex-1 min-w-0 min-h-0 ${terminalActive() ? "flex" : "hidden"}`}
             >
               <Terminal
+                context={props.context}
+                connectionName={props.live.name}
                 state={state}
                 console={console}
                 endpoint={endpoint()}
+                shortcutsEnabled={props.shortcutsEnabled}
                 active={props.active && initialized() && terminalActive() && !dialogOpen()}
               />
             </View>
