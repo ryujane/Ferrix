@@ -282,13 +282,17 @@ export function SettingsPage(props: {
   const narrow = () => width() < 760;
   const sections = categories.filter((item) => item.id !== "ai" || props.ai);
   const independent = () => category() === "ai" || category() === "credentials";
-  const dirty = computed(
-    () =>
-      saveFailed() ||
-      (mode() === "json"
-        ? json() !== JSON.stringify(savedDocument(), null, 2)
-        : JSON.stringify(draft()) !== JSON.stringify(savedDocument())),
-  );
+  const dirty = computed(() => {
+    if (saveFailed()) return true;
+    const saved = savedDocument();
+    const edited = jsonDraft();
+    if (edited !== undefined) return edited !== JSON.stringify(saved, null, 2);
+    const count = scanCountText();
+    return (
+      (count !== undefined && count !== String(saved.scanCount)) ||
+      JSON.stringify(draft()) !== JSON.stringify(saved)
+    );
+  });
 
   function replaceDraft(next?: PreferencesDocument) {
     formDraft.set(next);
@@ -320,9 +324,8 @@ export function SettingsPage(props: {
       category.set("advanced");
     } else {
       try {
-        if (jsonDraft() !== undefined || formDraft() !== undefined) {
-          replaceDraft(parsePreferencesDocument(json()));
-        }
+        const edited = jsonDraft();
+        if (edited !== undefined) replaceDraft(parsePreferencesDocument(edited));
         mode.set("form");
         category.set("general");
       } catch (cause) {

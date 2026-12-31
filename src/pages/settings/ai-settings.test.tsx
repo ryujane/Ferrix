@@ -306,9 +306,13 @@ test("AI usage keeps selected trends across 7 and 30 day windows", async () => {
 
 test("AI usage separates models and missing costs and resets only after confirmation", async () => {
   const app = await fixture(1080);
+  async function reveal(target: string, distance: number) {
+    const layout = app.layout(target);
+    if (!layout || layout.clipped) await app.scroll("ai-usage-scroll", distance);
+  }
   await app.press("ai-section-usage");
   await app.press("ai-period-month");
-  await app.scroll("ai-usage-scroll", 500);
+  await reveal("ai-reset", 500);
   const cell = (key: string, row = 0) => app.texts(`ai-usage-${key}-${row}`)[0];
   expect(app.texts("ai-usage-model-0").join("")).toBe("mockExisting");
   expect(app.texts("ai-usage-model-1").join("")).toContain("Local fixture");
@@ -321,9 +325,9 @@ test("AI usage separates models and missing costs and resets only after confirma
   expect(cell("cachedTokens")).toBe("48");
   expect(cell("cacheWriteTokens")).toBe("12");
   expect(cell("reasoningTokens")).toBe("0");
-  await app.scroll("ai-usage-scroll", -500);
+  await reveal("ai-period-last7", -500);
   await app.press("ai-period-last7");
-  await app.scroll("ai-usage-scroll", 500);
+  await reveal("ai-reset", 500);
   expect(cell("estimate")).toBe("$0.070000");
   expect(app.shows("ai-usage-requests-1")).toBe(false);
   await app.press("ai-reset");
